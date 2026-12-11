@@ -276,9 +276,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
     if args.command == "recap":
-        res = generate_daily_recap(cfg, target_date=args.target_date, dry_run=args.dry_run)
-        print(f"Archived daily recap -> {res['archive_path']}\n")
-        print(res["summary"])
+        res = generate_daily_recap(cfg, target_date=args.target_date, create_doc=True, dry_run=args.dry_run)
+        print(f"Archived daily recap -> {res['archive_path']}")
+        if res.get("doc_url"):
+            print(f"Created Feishu Cloud Doc -> {res['doc_url']}")
+        print("\n" + res["summary"])
         if args.send:
             bot_plat = FeishuBotPlatform(owner_chat_id=cfg.feishu.owner_chat_id, dry_run=args.dry_run)
             bot_plat.send_card(cfg.feishu.owner_chat_id, res["card"])

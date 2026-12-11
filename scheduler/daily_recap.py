@@ -12,7 +12,10 @@ a 4-column KPI header, per-project highlights, and next-day action items.
 from __future__ import annotations
 
 import datetime as _dt
+import json
+import shutil
 import sqlite3
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -94,12 +97,53 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
     )
 
 
+def create_feishu_recap_doc(
+    title: str,
+    markdown_body: str,
+    identity: str = "user",
+    dry_run: bool = False,
+) -> Optional[str]:
+    """Create a nicely formatted Feishu Cloud Document via `lark-cli docs +create` and return its URL."""
+    if dry_run:
+        return "https://feishu.cn/docx/dry_run_preview"
+    lark_bin = shutil.which("lark-cli") or "lark-cli"
+    cmd = [
+        lark_bin,
+        "docs",
+        "+create",
+        "--as",
+        identity,
+        "--title",
+        title,
+        "--doc-format",
+        "markdown",
+        "--content",
+        "-",
+    ]
+    proc = subprocess.run(cmd, input=markdown_body, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"lark-cli docs +create failed ({proc.returncode}): {proc.stderr.strip()}")
+    try:
+        payload = json.loads(proc.stdout or "{}")
+        data = payload.get("data") or payload
+        url = data.get("url") or data.get("doc_url") or data.get("document_url")
+        if url:
+            return str(url)
+        doc_id = data.get("document_id") or data.get("doc_id") or (data.get("document") or {}).get("document_id")
+        if doc_id:
+            return f"https://feishu.cn/docx/{doc_id}"
+    except json.JSONDecodeError:
+        pass
+    return None
+
+
 def build_daily_recap_card(
     stats: DailyStats,
     summary_markdown: str,
     archive_rel_path: str,
+    doc_url: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Render a sleek Feishu Interactive Card with a 4-column KPI bar + clean Markdown sections."""
+    """Render a sleek Feishu Interactive Card with a 4-column KPI bar + link button to the Feishu Cloud Doc."""
 
     def _kpi_col(label: str, value: str, color: str = "blue") -> Dict[str, Any]:
         return {
@@ -115,86 +159,144 @@ def build_daily_recap_card(
             ],
         }
 
-    return {
-        "config": {"wide_screen_mode": True},
-        "header": {
-            "title": {"tag": "plain_text", "content": f"☀️ 昨日工作复盘 · {stats.target_date}"},
-            "template": "indigo",
+    elements: List[Dict[str, Any]] = [
+        {
+            "tag": "column_set",
+            "flex_mode": "bisect",
+            "background_style": "grey",
+            "columns": [
+                _kpi_col("活跃群/会话", str(stats.active_chats), "blue"),
+                _kpi_col("交互轮次", str(stats.total_turns), "blue"),
+                _kpi_col("完成审批", str(stats.tasks_completed), "green"),
+                _kpi_col("定时成功", str(stats.jobs_succeeded), "green"),
+            ],
         },
-        "elements": [
+        {"tag": "hr"},
+        {"tag": "markdown", "content": summary_markdown},
+    ]
+
+    if doc_url:
+        elements.append(
             {
-                "tag": "column_set",
-                "flex_mode": "bisect",
-                "background_style": "grey",
-                "columns": [
-                    _kpi_col("活跃群/会话", str(stats.active_chats), "blue"),
-                    _kpi_col("交互轮次", str(stats.total_turns), "blue"),
-                    _kpi_col("完成审批", str(stats.tasks_completed), "green"),
-                    _kpi_col("定时成功", str(stats.jobs_succeeded), "green"),
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": "📄 打开完整飞书复盘文档"},
+                        "type": "primary",
+                        "url": doc_url,
+                    }
                 ],
-            },
-            {"tag": "hr"},
-            {"tag": "markdown", "content": summary_markdown},
+            }
+        )
+
+    elements.extend(
+        [
             {"tag": "hr"},
             {
                 "tag": "note",
                 "elements": [
                     {
                         "tag": "plain_text",
-                        "content": f"📁 永久归档：{archive_rel_path} · 已入主脑 FTS5 检索",
+                        "content": f"📁 本地归档：{archive_rel_path} · 已入主脑 FTS5 检索",
                     }
                 ],
             },
-        ],
+        ]
+    )
+
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "title": {"tag": "plain_text", "content": f"☀️ 工作复盘 · {stats.target_date}"},
+            "template": "indigo",
+        },
+        "elements": elements,
     }
 
 
 def generate_daily_recap(
     cfg: WorkspaceConfig,
     target_date: Optional[str] = None,
+    create_doc: bool = True,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Generate daily recap Markdown archive + Feishu card JSON for `target_date` (defaults to yesterday)."""
+    """Generate a polished Feishu Cloud Doc + local Markdown archive + Feishu notification card."""
     date_str = target_date or (_dt.date.today() - _dt.timedelta(days=1)).isoformat()
     stats = collect_daily_activity(cfg, date_str)
     brain = MasterBrain(cfg)
 
+    kpi_table = (
+        f"| 复盘日期 | 活跃群/会话 | AI 协作轮次 | 完成审批/入驻 | 定时任务成功 |\n"
+        f"| :---: | :---: | :---: | :---: | :---: |\n"
+        f"| **{date_str}** | **{stats.active_chats}** | **{stats.total_turns}** | "
+        f"**{stats.tasks_completed}** | **{stats.jobs_succeeded}** |"
+    )
+
     if not stats.raw_digest:
-        summary_md = f"**{date_str}** 暂无记录在案的群聊协作或审批任务。"
+        doc_body_md = (
+            f"> ☀️ **{date_str} 工作复盘**：当日暂无记录在案的群聊协作或审批任务。\n\n"
+            f"## 一、数据总览\n\n{kpi_table}\n"
+        )
+        card_summary_md = f"**{date_str}** 暂无记录在案的群聊协作或审批任务。"
     elif dry_run:
-        summary_md = f"**已完成汇总（dry-run）**\n- 活跃会话：{stats.active_chats} 个\n- 对话轮次：{stats.total_turns} 条"
+        doc_body_md = (
+            f"> ☀️ **{date_str} 工作复盘（dry-run）**\n\n"
+            f"## 一、数据总览\n\n{kpi_table}\n\n"
+            f"## 二、协作明细\n\n- 活跃会话：{stats.active_chats} 个\n- 对话轮次：{stats.total_turns} 条\n"
+        )
+        card_summary_md = f"**已完成汇总（dry-run）**\n- 活跃会话：{stats.active_chats} 个\n- 对话轮次：{stats.total_turns} 条"
     else:
         prompt = (
-            f"你是 agent-hub 主脑，请根据下方 {date_str} 的真实工作记录，写一份**极简、清晰、适合飞书卡片阅读的复盘**（中文，不超过 350 字）。\n"
-            "严格按以下两段输出（不要输出多余寒暄）：\n"
-            "**核心产出**\n"
-            "- 用 `✅` / `🔧` 开头，按项目/群合并提炼 3~6 条最关键的进展与交付。\n\n"
-            "**今日待跟进**\n"
-            "- 用 `⏳` 开头，列出 1~3 条昨天提到的待办或需确认项（若无则写“暂无明确遗留待办”）。\n\n"
-            f"--- {date_str} 原始记录 ---\n{stats.raw_digest[:4500]}\n"
+            f"你是 agent-hub 主脑，请根据下方 {date_str} 的真实工作记录，撰写一份**结构美观、重点突出、清晰明了的中文飞书云文档复盘正文**。\n"
+            "严格按以下 Markdown 结构输出（不要输出一级标题和开场白，直接从引用块开始）：\n\n"
+            "> 💡 **一句话总览**：用一句话高度概括今天最重要的成果。\n\n"
+            "## 二、核心产出与项目进展\n"
+            "| 所属项目/群 | 核心事项与产出 | 当前状态 |\n"
+            "| :--- | :--- | :---: |\n"
+            "（按项目/群合并提炼 4~7 行，状态用 `✅ 已完成` / `🔧 推进中` / `⏳ 待跟进`）\n\n"
+            "## 三、关键细节与已沉淀经验\n"
+            "- 用简洁要点列出 3~5 条值得留档的决策、规则变更或排查结论。\n\n"
+            "## 四、明日待跟进清单\n"
+            "- [ ] 列出 2~4 条明天需要继续盯进的具体事项（可直接勾选）。\n\n"
+            f"--- {date_str} 原始记录 ---\n{stats.raw_digest[:5500]}\n"
         )
         res = brain.run_master_chat(prompt, dry_run=False)
-        summary_md = (res.stdout or "").strip() if res.ok else stats.raw_digest[:1200]
+        ai_section = (res.stdout or "").strip() if res.ok else stats.raw_digest[:2000]
+        doc_body_md = f"## 一、数据总览\n\n{kpi_table}\n\n{ai_section}\n"
 
-    # Archive to master/daily/YYYY-MM-DD.md
+        # Compact 3-bullet executive preview for the Feishu card
+        preview_lines = [
+            ln.strip()
+            for ln in ai_section.splitlines()
+            if ln.strip().startswith(">") or ln.strip().startswith("- [ ]") or ln.strip().startswith("- ")
+        ]
+        card_summary_md = "\n".join(preview_lines[:6]) or f"**{date_str}** 复盘文档已生成，点击下方按钮查看完整排版。"
+
+    # 1. Local permanent Markdown archive (indexed into FTS5)
     daily_dir = cfg.master_dir / "daily"
     daily_dir.mkdir(parents=True, exist_ok=True)
     archive_path = daily_dir / f"{date_str}.md"
-    archive_text = (
-        f"# 每日工作复盘 · {date_str}\n\n"
-        f"- 活跃会话：{stats.active_chats} | 交互轮次：{stats.total_turns} | "
-        f"完成审批：{stats.tasks_completed} | 定时成功：{stats.jobs_succeeded}\n\n"
-        f"{summary_md}\n"
-    )
-    archive_path.write_text(archive_text, encoding="utf-8")
+    archive_path.write_text(f"# 工作复盘 · {date_str}\n\n{doc_body_md}", encoding="utf-8")
     brain.memory.reindex_fts()
 
+    # 2. Create real Feishu Cloud Document
+    doc_url: Optional[str] = None
+    if create_doc:
+        doc_url = create_feishu_recap_doc(
+            title=f"工作复盘 · {date_str}",
+            markdown_body=doc_body_md,
+            identity=cfg.feishu.identity,
+            dry_run=dry_run,
+        )
+
     rel_path = f"master/daily/{date_str}.md"
-    card = build_daily_recap_card(stats, summary_md, rel_path)
+    card = build_daily_recap_card(stats, card_summary_md, rel_path, doc_url=doc_url)
     return {
         "date": date_str,
         "stats": stats.__dict__,
-        "summary": summary_md,
+        "summary": card_summary_md,
+        "doc_url": doc_url,
         "archive_path": str(archive_path),
         "card": card,
     }
