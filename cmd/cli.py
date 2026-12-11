@@ -327,7 +327,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             dry_run=args.dry_run,
         )
         engine = HubEngine(cfg, plat, dry_run=args.dry_run, auto_diagnose_group=True)
-        plat.start(engine.handle_event, once=args.once)
+        plat.start(engine.handle_event, once=args.once, on_bot_chats=engine.sync_discovered_bot_chats)
         return 0
 
     return 0

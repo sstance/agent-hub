@@ -54,6 +54,13 @@ class HubStateStore:
                     last_ts INTEGER NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS known_bot_chats (
+                    chat_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'seen',
+                    seen_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS chat_history (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     chat_id TEXT NOT NULL,
@@ -264,3 +271,25 @@ class HubStateStore:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM chat_history WHERE chat_id = ?", (chat_id,))
             return int(cur.rowcount)
+
+    def has_any_known_bot_chats(self) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM known_bot_chats LIMIT 1").fetchone()
+            return row is not None
+
+    def is_known_bot_chat(self, chat_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM known_bot_chats WHERE chat_id = ?", (chat_id,)).fetchone()
+            return row is not None
+
+    def mark_known_bot_chat(self, chat_id: str, name: str = "", status: str = "seen") -> None:
+        now = _dt.datetime.now().isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO known_bot_chats (chat_id, name, status, seen_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET name=excluded.name, status=excluded.status
+                """,
+                (chat_id, name, status, now),
+            )

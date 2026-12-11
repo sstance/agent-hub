@@ -159,6 +159,31 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertGreaterEqual(len(self.plat.group_replies), 1)
         self.assertEqual(self.plat.group_replies[0][0], "oc_open_team")
 
+    def test_new_group_discovery_and_master_approval_hot_onboard(self) -> None:
+        # 1. Initial seed records existing groups silently (no spam)
+        seeded = self.engine.sync_discovered_bot_chats([
+            {"chat_id": "oc_alpha", "name": "Alpha"},
+            {"chat_id": "oc_old_ignored", "name": "Old Group"},
+        ])
+        self.assertEqual(seeded, [])
+
+        # 2. Bot is invited to a brand-new group -> sends approval card to Master Brain
+        created = self.engine.sync_discovered_bot_chats([
+            {"chat_id": "oc_alpha", "name": "Alpha"},
+            {"chat_id": "oc_old_ignored", "name": "Old Group"},
+            {"chat_id": "oc_brand_new_998877", "name": "新品发布会群", "external": True},
+        ])
+        self.assertEqual(len(created), 1)
+        tid = created[0]
+        self.assertEqual(self.engine.state.get_task(tid).status, "pending_group_onboard")
+
+        # 3. Owner approves via "确认 #T001" -> isolated bot created & hot-loaded into open_chats
+        approve_ev = IncomingEvent("feishu-user", "oc_owner_dm", "p2p", "m_onboard_ok", "Alex", f"确认 #{tid}")
+        reply = self.engine.handle_event(approve_ev)
+        self.assertIn("已审批通过并热接入新群", reply)
+        self.assertIn("oc_brand_new_998877", self.engine.cfg.feishu.open_chats)
+        self.assertIn("grp_998877", self.engine.cfg.bots)
+
     def test_feishu_payload_parsing_and_burst_coalescing(self) -> None:
         self.assertEqual(
             extract_feishu_text({"msg_type": "text", "body": {"content": '{"text":"hello world"}'}}),

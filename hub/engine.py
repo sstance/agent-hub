@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
-from typing import Optional
+from pathlib import Path
+from typing import List, Optional
 
-from config.loader import WorkspaceConfig
+from config.loader import WorkspaceConfig, load_workspace, register_bot
 from core.types import IncomingEvent, PlatformAdapter
 from hub.master import MasterBrain
 from hub.state import HubStateStore, TaskRecord
@@ -200,6 +202,9 @@ class HubEngine:
         if not rec:
             return f"未找到任务 #{task_id}"
 
+        if rec.status == "pending_group_onboard":
+            return self._onboard_group_task(rec, mode="open")
+
         if rec.status == "pending_confirm":
             if rec.bot_id not in self.cfg.bots:
                 return f"任务 #{rec.task_id} 尚未绑定有效项目 Bot（当前：{rec.bot_id}），请先回复 `切换 #{rec.task_id} <bot_id>`。"
@@ -379,11 +384,131 @@ class HubEngine:
             return True
         return False
 
+    def sync_discovered_bot_chats(self, chats: List[dict]) -> List[str]:
+        """Discover newly joined bot groups and request Master Brain owner approval before onboarding."""
+        configured = set(self.cfg.feishu.watch_chats) | set(self.cfg.feishu.open_chats)
+        for b in self.cfg.bots.values():
+            configured.update(b.bound_chats)
+
+        # First-time seed: mark all already-existing bot chats as known so we don't spam historical groups
+        if not self.state.has_any_known_bot_chats():
+            for c in chats:
+                cid = str(c.get("chat_id", "")).strip()
+                if cid:
+                    st = "active" if cid in configured else "seen"
+                    self.state.mark_known_bot_chat(cid, str(c.get("name", "")), status=st)
+            return []
+
+        created_ids: List[str] = []
+        for c in chats:
+            cid = str(c.get("chat_id", "")).strip()
+            if not cid or self.state.is_known_bot_chat(cid):
+                continue
+            cname = str(c.get("name", "") or cid).strip()
+            if cid in configured:
+                self.state.mark_known_bot_chat(cid, cname, status="active")
+                continue
+
+            self.state.mark_known_bot_chat(cid, cname, status="pending_approval")
+            ext_label = "外部群" if c.get("external") else "内部群"
+            rec = self.state.create_task(
+                platform="feishu-bot",
+                source_chat_id=cid,
+                source_message_id=f"join_{cid}",
+                thread_id=cid,
+                sender_name="system",
+                raw_text=cname,
+                bot_id="group_onboard",
+                confidence=1.0,
+                status="pending_group_onboard",
+            )
+            card_body = (
+                f"机器人刚加入一个新群，是否接入 **agent-hub** 并为其创建独立隔离 Bot？\n\n"
+                f"- **群名称**：{cname}（{ext_label}）\n"
+                f"- **群 ID**：`{cid}`\n"
+                f"- **审批编号**：**`#{rec.task_id}`**\n\n"
+                f"**请回复审批指令：**\n"
+                f"- `确认 #{rec.task_id}` 或 `接入 #{rec.task_id}` → 接入为**全员可用群**（独立 Bot + 自动热生效）\n"
+                f"- `仅监听 #{rec.task_id}` → 接入为**审批监听群**（仅 `@你` 触发并先发你确认）\n"
+                f"- `取消 #{rec.task_id}` → 不接入该群"
+            )
+            self.platform.send_to_owner(f"新群入驻审批 #{rec.task_id}", card_body)
+            created_ids.append(rec.task_id)
+        return created_ids
+
+    def _onboard_group_task(self, rec: TaskRecord, mode: str = "open") -> str:
+        """Approve a pending_group_onboard task: create isolated bot, update projects.json, hot-reload."""
+        cid = rec.source_chat_id
+        cname = rec.raw_text.strip() or cid
+        bot_id = f"grp_{cid[-6:].lower()}"
+        bdir = self.cfg.bots_dir / bot_id / "workspace"
+        bdir.mkdir(parents=True, exist_ok=True)
+
+        register_bot(
+            root=self.cfg.root,
+            bot_id=bot_id,
+            name=cname,
+            project_dir=bdir,
+            harness=self.cfg.default_harness,
+            keywords=[cname],
+            bound_chats=[cid],
+            description=f"{cname} 群专属隔离助理",
+        )
+        soul = self.cfg.bots_dir / bot_id / "SOUL.md"
+        if not soul.exists():
+            soul.write_text(
+                f"# SOUL · {cname} ({bot_id})\n\n"
+                f"- 身份：你是「{cname}」群的专属独立 AI 助理。\n"
+                "- 边界：只关注本群与本项目的需求与上下文，不泄露其他群或项目的私有数据。\n",
+                encoding="utf-8",
+            )
+
+        # Update projects.json open_chats / watch_chats
+        pjson = self.cfg.root / "projects.json"
+        raw = json.loads(pjson.read_text(encoding="utf-8"))
+        feishu_sec = raw.setdefault("feishu", {})
+        target_key = "open_chats" if mode == "open" else "watch_chats"
+        lst = list(feishu_sec.get(target_key, []))
+        if cid not in lst:
+            lst.append(cid)
+        feishu_sec[target_key] = lst
+        pjson.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        # Hot-reload in-memory config & platform watched lists (no daemon restart required!)
+        self.cfg = load_workspace(self.cfg.root)
+        self.brain = MasterBrain(self.cfg)
+        self.brain.memory.rebuild_master_index()
+        self.brain.memory.reindex_fts()
+        if mode == "open" and hasattr(self.platform, "open_chats"):
+            if cid not in self.platform.open_chats:
+                self.platform.open_chats.append(cid)
+        if hasattr(self.platform, "watch_chats") and cid not in self.platform.watch_chats:
+            self.platform.watch_chats.append(cid)
+
+        self.state.mark_known_bot_chat(cid, cname, status=f"approved_{mode}")
+        self.state.update_task(rec.task_id, status="delivered", bot_id=bot_id)
+        mode_desc = "全员可用（@机器人 直回）" if mode == "open" else "仅监听（@你 审批模式）"
+        return f"已审批通过并热接入新群 **{cname}**！\n- 独立 Bot：`{bot_id}`\n- 模式：{mode_desc}\n- 状态：已实时生效，无需重启。"
+
     def _try_handle_owner_command(self, text: str, chat_id: str = "") -> Optional[str]:
         s = text.strip()
         if s.lower() in {"/new", "新对话", "清空上下文", "reset"}:
             cleared = self.state.clear_chat_history(chat_id) if chat_id else 0
             return f"已开启新对话（清理了 {cleared} 条历史上下文）。"
+
+        m_watch = re.match(r"^(?:仅监听|watch)\s+#?(T\d+)$", s, re.I)
+        if m_watch:
+            rec = self.state.get_task(m_watch.group(1))
+            if not rec or rec.status != "pending_group_onboard":
+                return f"未找到待入驻审批的新群任务 #{m_watch.group(1)}"
+            return self._onboard_group_task(rec, mode="watch")
+
+        m_join = re.match(r"^(?:接入|onboard)\s+#?(T\d+)$", s, re.I)
+        if m_join:
+            rec = self.state.get_task(m_join.group(1))
+            if not rec or rec.status != "pending_group_onboard":
+                return f"未找到待入驻审批的新群任务 #{m_join.group(1)}"
+            return self._onboard_group_task(rec, mode="open")
         m_reply = re.match(r"^(?:回复|reply)\s+#?(T\d+)\s+(.+)$", s, re.I | re.S)
         if m_reply:
             tid = m_reply.group(1).upper()

@@ -142,6 +142,30 @@ class FeishuUserPlatform(PlatformAdapter):
         self.dry_run = dry_run
         self.owner_notify_as = owner_notify_as
         self.lark_bin = shutil.which("lark-cli") or "lark-cli"
+        self._last_group_scan_ts: float = 0.0
+
+    def list_bot_chats(self) -> List[dict]:
+        """List all group chats where the Feishu bot identity is a member (read-only)."""
+        cmd = [
+            self.lark_bin,
+            "api",
+            "GET",
+            "/open-apis/im/v1/chats",
+            "--as",
+            self.owner_notify_as,
+            "--params",
+            '{"page_size":50}',
+            "--format",
+            "json",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            return []
+        try:
+            payload = json.loads(proc.stdout or "{}")
+            return list((payload.get("data") or {}).get("items") or [])
+        except json.JSONDecodeError:
+            return []
 
     def fetch_recent_messages(self, chat_id: str, start_iso: str, end_iso: str) -> List[dict]:
         """Read messages from a Feishu chat via lark-cli (read-only)."""
@@ -239,8 +263,18 @@ class FeishuUserPlatform(PlatformAdapter):
         self,
         on_event: Callable[[IncomingEvent], Optional[str]],
         lookback_sec: int = 120,
+        on_bot_chats: Optional[Callable[[List[dict]], None]] = None,
     ) -> int:
-        """Poll all configured watch chats + owner control chat once."""
+        """Poll all configured watch chats + open-bot chats + owner control chat once."""
+        if on_bot_chats is not None and (time.time() - self._last_group_scan_ts >= 30.0):
+            self._last_group_scan_ts = time.time()
+            try:
+                chats = self.list_bot_chats()
+                if chats:
+                    on_bot_chats(chats)
+            except Exception as exc:
+                print(f"[feishu-user] Group discovery error: {exc}")
+
         now = _dt.datetime.now().astimezone()
         start = now - _dt.timedelta(seconds=lookback_sec)
         start_iso = start.isoformat(timespec="seconds")
@@ -261,14 +295,19 @@ class FeishuUserPlatform(PlatformAdapter):
                     handled += 1
         return handled
 
-    def start(self, on_event: Callable[[IncomingEvent], Optional[str]], once: bool = False) -> None:
+    def start(
+        self,
+        on_event: Callable[[IncomingEvent], Optional[str]],
+        once: bool = False,
+        on_bot_chats: Optional[Callable[[List[dict]], None]] = None,
+    ) -> None:
         print(
             f"[feishu-user] Polling {len(self.watch_chats)} group(s) + {len(self.open_chats)} open-bot group(s) + owner chat every {self.poll_interval_sec}s "
             f"(identity={self.identity}, dry_run={self.dry_run})"
         )
         while True:
             try:
-                self.poll_once(on_event)
+                self.poll_once(on_event, on_bot_chats=on_bot_chats)
             except Exception as exc:
                 print(f"[feishu-user] Poll error: {exc}")
             if once:
