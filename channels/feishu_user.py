@@ -309,8 +309,22 @@ class FeishuUserPlatform(PlatformAdapter):
         self._send_via_lark_cli(chat_id, "", card_json=json.dumps(card, ensure_ascii=False))
 
     def send_to_owner(self, title: str, body: str) -> None:
-        msg = f"【{title}】\n{body}"
-        self._send_via_lark_cli(self.owner_chat_id, msg, identity_override=self.owner_notify_as)
+        card = {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": "blue",
+            },
+            "elements": [
+                {"tag": "markdown", "content": body},
+            ],
+        }
+        self._send_via_lark_cli(
+            self.owner_chat_id,
+            "",
+            card_json=json.dumps(card, ensure_ascii=False),
+            identity_override=self.owner_notify_as,
+        )
 
     def reply(self, event: IncomingEvent, body: str) -> None:
         self._send_via_lark_cli(event.chat_id, body, reply_to=event.message_id)
