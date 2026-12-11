@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import fcntl
+import json
+import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from config.loader import WorkspaceConfig
 from core.registry import create_agent
 from core.types import AgentRunOptions, AgentRunResult, BotSpec, IncomingEvent, MasterAnswer
-from memory.store import MemoryStore
+from hub.state import HubStateStore
+from memory.store import MAX_MEMORY_LINES, MemoryStore
 
 
 MAX_MASTER_ANSWER_CHARS = 800
@@ -93,10 +96,12 @@ class MasterBrain:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
     def build_bot_prompt(self, spec: BotSpec, task_text: str, history_text: str = "") -> str:
-        """Assemble a strictly isolated prompt containing ONLY this bot's own docs, memory & recent turns."""
+        """Assemble an O(1) handoff-ready prompt: full SOUL.md + <=200-line MEMORY.md + recent turns."""
+        soul_text = self.memory.read_soul(spec.id)
         bot_doc = self.memory.bot_spec_doc_path(spec.id)
         bot_doc_text = bot_doc.read_text(encoding="utf-8") if bot_doc.exists() else ""
-        bot_mem = self.memory.read_bot_memory(spec.id)
+        bot_mem, _, _ = self.memory.read_bot_memory_capped(spec.id, max_lines=MAX_MEMORY_LINES)
+        soul_block = f"\n--- HARD RULES (SOUL.md) ---\n{soul_text}\n" if soul_text else ""
         history_block = f"\n--- RECENT CONVERSATION ---\n{history_text}\n" if history_text else ""
 
         return (
@@ -104,11 +109,13 @@ class MasterBrain:
             f"Project directory: {spec.project_dir}\n"
             "Rules:\n"
             "1. Only inspect and edit files inside this project directory.\n"
-            "2. If you need a cross-project reusable capability or historical fix from another project, "
-            f"run: `agent-hub ask-master --workspace \"{self.cfg.root}\" --from {spec.id} --query \"<your question>\"`.\n"
-            "3. Reuse existing scripts/logic first; never scaffold a redundant project from scratch.\n\n"
+            "2. Your `MEMORY.md` is the model-agnostic handoff truth so any agent (Codex/Claude/Gemini) can take over cleanly.\n"
+            "3. For cross-project capabilities or deeper historical recall, use MCP `ask_master` / `search_memory` "
+            f"or run: `agent-hub ask-master --workspace \"{self.cfg.root}\" --from {spec.id} --query \"<question>\"`.\n"
+            "4. Reuse existing scripts/logic first; never scaffold a redundant project from scratch.\n"
+            f"{soul_block}\n"
             f"--- BOT PROFILE ---\n{bot_doc_text}\n\n"
-            f"--- PROJECT MEMORY (ISOLATED) ---\n{bot_mem}\n"
+            f"--- PROJECT MEMORY (<=200 lines, O(1) handoff truth) ---\n{bot_mem}\n"
             f"{history_block}\n"
             f"--- CURRENT TASK ---\n{task_text}\n"
         )
@@ -141,21 +148,26 @@ class MasterBrain:
             return adapter.run(opts)
 
     def build_master_prompt(self, user_message: str, history_text: str = "") -> str:
-        """Build a context-aware prompt for Master Brain direct conversation with the owner."""
+        """Build an O(1) context-aware prompt for Master Brain direct conversation with the owner."""
         bots_summary = "\n".join(
             f"- `{b.id}` ({b.name}): dir={b.project_dir}, keywords={b.keywords}, desc={b.description}"
             for b in sorted(self.cfg.bots.values(), key=lambda x: x.id)
         ) or "- (none)"
+        master_soul = self.memory.read_soul("master")
+        master_mem, _, _ = self.memory.read_bot_memory_capped("master", max_lines=MAX_MEMORY_LINES)
         master_index = self.memory.read_master_index()[:2500]
         catalog = self.memory.read_catalog()[:2000]
+        soul_block = f"\n--- 主脑硬规则 (master/SOUL.md) ---\n{master_soul}\n" if master_soul else ""
+        mem_block = f"\n--- 主脑长期记忆 (master/MEMORY.md, <=200行) ---\n{master_mem}\n" if master_mem else ""
         history_block = f"\n--- 最近对话上下文（务必衔接上文回答） ---\n{history_text}\n" if history_text else ""
         return (
             "你是 agent-hub 的主脑（Master Brain），负责统筹用户本机的所有独立项目 Bot、共享能力目录与日常任务。\n"
             "要求：\n"
             "1. 用自然、简洁、有温度的中文直接回答用户，绝不要机械复读模板。\n"
-            "2. 务必结合下方的「最近对话上下文」连续作答，不要丢失上文信息。\n"
+            "2. 务必结合下方的「主脑长期记忆」与「最近对话上下文」连续作答，不要丢失上文信息。\n"
             "3. 你了解下方所有已接入的项目 Bot、项目摘要与共享能力目录。\n"
-            "4. 回复将直接渲染在飞书 Markdown 卡片中，请保持排版清爽简练。\n\n"
+            "4. 回复将直接渲染在飞书 Markdown 卡片中，请保持排版清爽简练。\n"
+            f"{soul_block}{mem_block}\n"
             f"--- 已接入项目 Bot ---\n{bots_summary}\n\n"
             f"--- 全局项目记忆摘要 (master/INDEX.md) ---\n{master_index}\n\n"
             f"--- 共享能力目录 (CATALOG.md) ---\n{catalog}\n"
@@ -183,3 +195,86 @@ class MasterBrain:
         )
         with self._project_lock("master"):
             return adapter.run(opts)
+
+    def run_memory_upkeep(
+        self,
+        bot_id: str = "master",
+        chat_id: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> Dict[str, object]:
+        """Orca-style Memory Upkeep + Mem0 CRUD: distill recent chat turns into upsert/delete facts,
+        enforce 200-line archive cap, and refresh master/INDEX.md + FTS5.
+        """
+        state = HubStateStore(self.cfg.state_db_path)
+        target_chat = chat_id or self.cfg.feishu.owner_chat_id or "local-cli"
+        recent = state.format_recent_history(target_chat, limit=20, max_chars=5000)
+        current_mem = self.memory.read_bot_memory(bot_id)
+
+        if dry_run or not recent:
+            archived = self.memory.archive_overflow(bot_id, max_lines=MAX_MEMORY_LINES)
+            self.memory.rebuild_master_index()
+            indexed = self.memory.reindex_fts()
+            return {
+                "bot_id": bot_id,
+                "ops_applied": 0,
+                "archived_lines": archived,
+                "fts_docs": indexed,
+                "dry_run": dry_run,
+            }
+
+        upkeep_prompt = (
+            "You are running restricted Memory Upkeep (read-only analysis; do NOT run tools or edit files).\n"
+            "Review the recent conversation and current MEMORY.md below. Extract ONLY durable facts, "
+            "user corrections, group-to-project mappings, or recurring pitfalls so another AI agent taking over "
+            "later immediately understands this project. Ignore small talk and temporary one-off states.\n"
+            "Return ONLY a JSON array (no prose) of operations:\n"
+            '[{"op": "upsert", "key": "short topic key", "value": "concise factual truth"}, '
+            '{"op": "delete", "key": "outdated key"}]\n'
+            "If nothing durable changed, return [].\n\n"
+            f"--- CURRENT MEMORY ({bot_id}) ---\n{current_mem[:3000]}\n\n"
+            f"--- RECENT CONVERSATION ---\n{recent}\n"
+        )
+        adapter = create_agent(self.cfg.default_harness)
+        opts = AgentRunOptions(
+            cwd=self.cfg.root,
+            prompt=upkeep_prompt,
+            isolated_home=self.cfg.codex_homes_root / "master",
+            ephemeral=True,
+            dry_run=False,
+            timeout_sec=120,
+        )
+        with self._project_lock("upkeep"):
+            res = adapter.run(opts)
+
+        ops_applied = 0
+        if res.ok and res.stdout:
+            m = re.search(r"\[.*\]", res.stdout, re.S)
+            if m:
+                try:
+                    ops = json.loads(m.group(0))
+                    if isinstance(ops, list):
+                        for item in ops:
+                            if not isinstance(item, dict):
+                                continue
+                            op = str(item.get("op", "")).lower()
+                            key = str(item.get("key", "")).strip()
+                            val = str(item.get("value", "")).strip()
+                            if op == "upsert" and key and val:
+                                self.memory.upsert_fact(bot_id, key, val)
+                                ops_applied += 1
+                            elif op == "delete" and key:
+                                if self.memory.delete_fact(bot_id, key):
+                                    ops_applied += 1
+                except json.JSONDecodeError:
+                    pass
+
+        archived = self.memory.archive_overflow(bot_id, max_lines=MAX_MEMORY_LINES)
+        self.memory.rebuild_master_index()
+        indexed = self.memory.reindex_fts()
+        return {
+            "bot_id": bot_id,
+            "ops_applied": ops_applied,
+            "archived_lines": archived,
+            "fts_docs": indexed,
+            "dry_run": False,
+        }

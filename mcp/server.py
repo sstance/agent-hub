@@ -50,11 +50,38 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "bot_id": {"type": "string", "description": "Target project bot ID"},
+                "bot_id": {"type": "string", "description": "Target project bot ID (or 'master')"},
                 "note": {"type": "string", "description": "Concise learning or pitfall fix to record"},
                 "section": {"type": "string", "default": "Domain Rules & Pitfalls"},
             },
             "required": ["bot_id", "note"],
+        },
+    },
+    {
+        "name": "upsert_memory",
+        "description": "Mem0-style CRUD upsert: overwrite an existing `**key**: ...` fact in MEMORY.md (or add if new) to prevent conflicting stale facts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bot_id": {"type": "string", "description": "Target bot ID (or 'master')"},
+                "key": {"type": "string", "description": "Short unique fact key (e.g. '测试群映射')"},
+                "value": {"type": "string", "description": "Current authoritative value"},
+                "section": {"type": "string", "default": "Current Facts & Mappings"},
+            },
+            "required": ["bot_id", "key", "value"],
+        },
+    },
+    {
+        "name": "search_memory",
+        "description": "On-demand SQLite FTS5 recall across MEMORY.md, memory/*.md topic archives, and CATALOG.md.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search keywords or phrase"},
+                "bot_id": {"type": "string", "description": "Optional bot ID filter"},
+                "limit": {"type": "integer", "default": 5},
+            },
+            "required": ["query"],
         },
     },
 ]
@@ -135,7 +162,7 @@ class MasterMcpServer:
                 bot_id = str(args.get("bot_id", "")).strip()
                 note = str(args.get("note", "")).strip()
                 section = str(args.get("section", "Domain Rules & Pitfalls")).strip()
-                if bot_id not in self.cfg.bots:
+                if bot_id != "master" and bot_id not in self.cfg.bots:
                     return self._tool_error(req_id, f"Unknown bot_id: {bot_id}")
                 path = self.brain.memory.append_bot_memory(bot_id, note, section=section)
                 return self._ok(
@@ -145,6 +172,30 @@ class MasterMcpServer:
                         "isError": False,
                     },
                 )
+
+            if name == "upsert_memory":
+                bot_id = str(args.get("bot_id", "")).strip()
+                key = str(args.get("key", "")).strip()
+                value = str(args.get("value", "")).strip()
+                section = str(args.get("section", "Current Facts & Mappings")).strip()
+                if bot_id != "master" and bot_id not in self.cfg.bots:
+                    return self._tool_error(req_id, f"Unknown bot_id: {bot_id}")
+                path, action = self.brain.memory.upsert_fact(bot_id, key, value, section=section)
+                return self._ok(
+                    req_id,
+                    {
+                        "content": [{"type": "text", "text": f"{action} fact '{key}' in {path}."}],
+                        "isError": False,
+                    },
+                )
+
+            if name == "search_memory":
+                query = str(args.get("query", "")).strip()
+                bot_id = str(args.get("bot_id", "")).strip() or None
+                limit = int(args.get("limit", 5))
+                hits = self.brain.memory.search_fts(query, bot_id=bot_id, limit=limit)
+                payload = json.dumps([h.__dict__ for h in hits], ensure_ascii=False, indent=2)
+                return self._ok(req_id, {"content": [{"type": "text", "text": payload}], "isError": False})
 
             return self._tool_error(req_id, f"Unknown tool: {name}")
         except Exception as exc:

@@ -59,14 +59,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_badd.add_argument("--desc", default="", help="Project scope summary")
 
     # memory
-    p_mem = sub.add_parser("memory", help="Manage isolated bot memories and master index")
+    p_mem = sub.add_parser("memory", help="Manage handoff-ready bot memories, FTS5 recall & upkeep")
     mem_sub = p_mem.add_subparsers(dest="mem_cmd", required=True)
     p_madd = mem_sub.add_parser("add", help="Append a learning to a specific bot's MEMORY.md")
     p_madd.add_argument("bot_id")
     p_madd.add_argument("note")
     p_madd.add_argument("--section", default="Domain Rules & Pitfalls")
     p_madd.add_argument("--commit", action="store_true", help="Auto git commit if workspace is a git repo")
-    mem_sub.add_parser("rebuild-index", help="Rebuild master/INDEX.md from all bots/*/MEMORY.md")
+    p_mup = mem_sub.add_parser("upsert", help="Overwrite or add a `**key**: value` fact in MEMORY.md")
+    p_mup.add_argument("bot_id")
+    p_mup.add_argument("key")
+    p_mup.add_argument("value")
+    p_mup.add_argument("--section", default="Current Facts & Mappings")
+    p_msea = mem_sub.add_parser("search", help="Search all memories via SQLite FTS5")
+    p_msea.add_argument("query")
+    p_msea.add_argument("--bot", dest="bot_id", default=None)
+    p_msea.add_argument("--limit", type=int, default=5)
+    p_mkeep = mem_sub.add_parser("upkeep", help="Run Orca-style Memory Upkeep (distill, overwrite conflicts, cap 200 lines)")
+    p_mkeep.add_argument("--bot", dest="bot_id", default="master")
+    p_mkeep.add_argument("--dry-run", action="store_true")
+    mem_sub.add_parser("rebuild-index", help="Rebuild master/INDEX.md and FTS5 recall index")
 
     # ask-master
     p_ask = sub.add_parser("ask-master", help="Sub-bot Pull-on-Demand query to Master Brain")
@@ -189,9 +201,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             p = brain.memory.append_bot_memory(args.bot_id, args.note, section=args.section, auto_git_commit=args.commit)
             print(f"Updated {p} and rebuilt {cfg.master_index_path}")
             return 0
+        if args.mem_cmd == "upsert":
+            p, act = brain.memory.upsert_fact(args.bot_id, args.key, args.value, section=args.section)
+            print(f"{act} '{args.key}' in {p} and refreshed FTS5 index")
+            return 0
+        if args.mem_cmd == "search":
+            hits = brain.memory.search_fts(args.query, bot_id=args.bot_id, limit=args.limit)
+            if not hits:
+                print("(no memory hits)")
+                return 0
+            for h in hits:
+                print(f"[{h.source}]\n{h.snippet}\n")
+            return 0
+        if args.mem_cmd == "upkeep":
+            report = brain.run_memory_upkeep(bot_id=args.bot_id, dry_run=args.dry_run)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0
         if args.mem_cmd == "rebuild-index":
             idx = brain.memory.rebuild_master_index()
-            print(f"Rebuilt {idx}")
+            n_docs = brain.memory.reindex_fts()
+            print(f"Rebuilt {idx} and FTS5 index ({n_docs} sections)")
             return 0
 
     if args.command == "ask-master":

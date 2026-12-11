@@ -105,7 +105,7 @@ class TestV03McpClaudeCards(unittest.TestCase):
         self.assertEqual(len(responses), 4)  # notification produces no response
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "agent-hub-master")
         tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
-        self.assertEqual(tool_names, ["ask_master", "list_bots", "record_memory"])
+        self.assertEqual(tool_names, ["ask_master", "list_bots", "record_memory", "upsert_memory", "search_memory"])
         self.assertFalse(responses[2]["result"]["isError"])
         ask_payload = json.loads(responses[3]["result"]["content"][0]["text"])
         self.assertIn("Stripe webhook", ask_payload["answer"])
@@ -121,6 +121,37 @@ class TestV03McpClaudeCards(unittest.TestCase):
         resp_body = json.loads(raw_out.split("\r\n\r\n", 1)[1])
         bots_list = json.loads(resp_body["result"]["content"][0]["text"])
         self.assertEqual({b["id"] for b in bots_list}, {"alpha", "beta"})
+
+    def test_handoff_memory_crud_200_line_cap_and_fts5_recall(self) -> None:
+        brain = MasterBrain(self.cfg)
+        mem = brain.memory
+
+        # 1. Mem0-style CRUD upsert overwrites conflicting fact instead of leaving duplicates
+        _, act1 = mem.upsert_fact("alpha", "测试群", "多啦采集测试群")
+        self.assertEqual(act1, "added")
+        _, act2 = mem.upsert_fact("alpha", "测试群", "个人测试AI")
+        self.assertEqual(act2, "updated")
+        raw = mem.read_bot_memory("alpha")
+        self.assertIn("个人测试AI", raw)
+        self.assertNotIn("多啦采集测试群", raw)
+
+        # 2. CJK-safe SQLite FTS5 recall finds the updated fact and topic files
+        mem.write_topic_memory("alpha", "feishu-rules", "# 飞书规则\n所有写表后必须逐格回读。")
+        hits = mem.search_fts("个人测试AI", bot_id="alpha")
+        self.assertTrue(any("个人测试AI" in h.snippet for h in hits))
+        topic_hits = mem.search_fts("逐格回读", bot_id="alpha")
+        self.assertTrue(any("memory/feishu-rules.md" in h.source for h in topic_hits))
+
+        # 3. Hard 200-line cap archives overflow into memory/archive-YYYY-MM.md
+        p = mem.bot_memory_path("beta")
+        p.write_text("# Memory · beta\n" + "\n".join(f"- line {i}" for i in range(230)) + "\n", encoding="utf-8")
+        archived = mem.archive_overflow("beta", max_lines=200)
+        self.assertGreater(archived, 0)
+        self.assertLessEqual(len(mem.read_bot_memory("beta").splitlines()), 200)
+
+        # 4. Upkeep dry-run refreshes index cleanly
+        rep = brain.run_memory_upkeep(bot_id="alpha", dry_run=True)
+        self.assertGreater(rep["fts_docs"], 0)
 
     def test_feishu_bot_interactive_cards_and_callback_routing(self) -> None:
         self.assertIn("feishu-bot", list_platforms())
