@@ -7,7 +7,7 @@ import json
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from config.loader import WorkspaceConfig
 from core.registry import create_agent
@@ -144,6 +144,8 @@ class MasterBrain:
         history_text: str = "",
         image_paths: Optional[List[Path]] = None,
         access: str = "read",
+        session_id: Optional[str] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
     ) -> AgentRunResult:
         """Execute a task inside a project bot's isolated harness home with per-project concurrency locking."""
         if bot_id not in self.cfg.bots:
@@ -156,7 +158,12 @@ class MasterBrain:
         effective_task = task_text
         if imgs:
             effective_task = f"{task_text}\n\n（本消息附带 {len(imgs)} 张图片，已通过视觉输入附加，请结合图片内容直接分析与回复。）"
-        prompt = self.build_bot_prompt(spec, effective_task, history_text=history_text)
+
+        # When resuming an existing per-chat session, send ONLY the new turn (saves ~80% prompt tokens).
+        if session_id and not ephemeral:
+            prompt = effective_task
+        else:
+            prompt = self.build_bot_prompt(spec, effective_task, history_text=history_text)
 
         opts = AgentRunOptions(
             cwd=spec.project_dir,
@@ -166,6 +173,8 @@ class MasterBrain:
             image_paths=imgs,
             access=access,
             network=(access == "write" and WRITE_NETWORK_ACCESS),
+            session_id=session_id,
+            on_progress=on_progress,
             dry_run=dry_run,
         )
         with self._project_lock(spec.id):
@@ -207,6 +216,9 @@ class MasterBrain:
         history_text: str = "",
         image_paths: Optional[List[Path]] = None,
         access: str = "read",
+        session_id: Optional[str] = None,
+        ephemeral: bool = True,
+        on_progress: Optional[Callable[[str], None]] = None,
     ) -> AgentRunResult:
         """Run a real AI response via the isolated Master Brain harness (zero main-Codex clutter)."""
         adapter = create_agent(self.cfg.default_harness)
@@ -215,19 +227,24 @@ class MasterBrain:
         effective_msg = user_message
         if imgs:
             effective_msg = f"{user_message}\n\n（本消息附带 {len(imgs)} 张图片，已通过视觉输入附加，请结合图片内容直接分析与回复。）"
-        prompt = self.build_master_prompt(effective_msg, history_text=history_text)
+        if session_id and not ephemeral:
+            prompt = effective_msg
+        else:
+            prompt = self.build_master_prompt(effective_msg, history_text=history_text)
         opts = AgentRunOptions(
             cwd=self.cfg.root,
             prompt=prompt,
             isolated_home=isolated_home,
-            ephemeral=True,
+            ephemeral=ephemeral,
             image_paths=imgs,
             access=access,
             network=(access == "write" and WRITE_NETWORK_ACCESS),
+            session_id=session_id,
+            on_progress=on_progress,
             dry_run=dry_run,
             timeout_sec=180,
         )
-        # Ephemeral master chats are stateless -> run concurrently (no global master lock)
+        # Master chats run concurrently (per-chat lock in HubEngine keeps same chat ordered)
         return adapter.run(opts)
 
     def run_memory_upkeep(

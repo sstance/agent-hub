@@ -76,6 +76,15 @@ class HubStateStore:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                    chat_id TEXT NOT NULL,
+                    bot_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    biz_date TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, bot_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS tasks (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id TEXT UNIQUE NOT NULL,
@@ -285,8 +294,44 @@ class HubStateStore:
         return joined
 
     def clear_chat_history(self, chat_id: str) -> int:
-        with self._connect() as conn:
+        with _WRITE_LOCK, self._connect() as conn:
             cur = conn.execute("DELETE FROM chat_history WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM chat_sessions WHERE chat_id = ?", (chat_id,))
+            return int(cur.rowcount)
+
+    # ---------- Per-chat resumable CLI session mapping (auto-rotates daily) ----------
+    def get_chat_session(self, chat_id: str, bot_id: str, biz_date: Optional[str] = None) -> Optional[str]:
+        today = biz_date or _dt.date.today().isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT session_id, biz_date FROM chat_sessions WHERE chat_id = ? AND bot_id = ?",
+                (chat_id, bot_id),
+            ).fetchone()
+            if not row or str(row["biz_date"]) != today:
+                return None
+            return str(row["session_id"])
+
+    def set_chat_session(self, chat_id: str, bot_id: str, session_id: str, biz_date: Optional[str] = None) -> None:
+        if not session_id:
+            return
+        today = biz_date or _dt.date.today().isoformat()
+        now = _dt.datetime.now().isoformat(timespec="seconds")
+        with _WRITE_LOCK, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_sessions (chat_id, bot_id, session_id, biz_date, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id, bot_id) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    biz_date = excluded.biz_date,
+                    updated_at = excluded.updated_at
+                """,
+                (chat_id, bot_id, session_id, today, now),
+            )
+
+    def clear_chat_sessions(self, chat_id: str) -> int:
+        with _WRITE_LOCK, self._connect() as conn:
+            cur = conn.execute("DELETE FROM chat_sessions WHERE chat_id = ?", (chat_id,))
             return int(cur.rowcount)
 
     def has_any_known_bot_chats(self) -> bool:

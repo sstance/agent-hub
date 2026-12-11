@@ -479,6 +479,69 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertIn("<key>EnvironmentVariables</key>", plist)
         self.assertIn("<key>ThrottleInterval</key>", plist)
 
+    def test_p1_session_resume_streaming_progress_and_realtime_event_parse(self) -> None:
+        from agents.codex import CodexAdapter, format_codex_progress_event
+        from core.types import AgentRunOptions
+        from hub.state import HubStateStore
+
+        # 1. Per-chat session store + daily auto-rotate + /new clear
+        state = HubStateStore(self.cfg.state_db_path)
+        state.set_chat_session("oc_open", "alpha", "sid_123", biz_date="2026-12-11")
+        self.assertEqual(state.get_chat_session("oc_open", "alpha", biz_date="2026-12-11"), "sid_123")
+        self.assertIsNone(state.get_chat_session("oc_open", "alpha", biz_date="2026-12-12"))
+        state.clear_chat_history("oc_open")
+        self.assertIsNone(state.get_chat_session("oc_open", "alpha", biz_date="2026-12-11"))
+
+        # 2. CodexAdapter resume command uses `exec resume` + `-c sandbox_mode=...` + `--json`
+        adapter = CodexAdapter(primary_home=self.root / "no_codex")
+        resume_cmd = adapter.build_command(
+            AgentRunOptions(
+                cwd=self.root,
+                prompt="继续刚才的排查",
+                isolated_home=self.root / "iso",
+                ephemeral=False,
+                access="write",
+                network=True,
+                session_id="sid_123",
+            )
+        )
+        self.assertEqual(resume_cmd[1:3], ["exec", "resume"])
+        self.assertNotIn("-s", resume_cmd)
+        self.assertIn('sandbox_mode="workspace-write"', resume_cmd)
+        self.assertIn("--json", resume_cmd)
+        self.assertIn("sid_123", resume_cmd)
+
+        # 3. Streaming progress formatter
+        self.assertIn("执行命令", format_codex_progress_event({"type": "item.started", "item": {"type": "command_execution", "command": "pytest -q"}}) or "")
+        self.assertIn("修改项目文件", format_codex_progress_event({"type": "item.started", "item": {"type": "file_change"}}) or "")
+
+        # 4. Realtime event consume NDJSON parser
+        plat = FeishuUserPlatform(
+            owner_name="Alex",
+            owner_chat_id="oc_owner",
+            bot_name="DemoBot",
+            open_chats=["oc_open"],
+            dry_run=True,
+        )
+        rt_line = json.dumps(
+            {
+                "chat_id": "oc_open",
+                "chat_type": "group",
+                "message_id": "om_rt_1",
+                "msg_type": "text",
+                "create_time": "1700000300000",
+                "content": "@DemoBot 查一下今天进度",
+                "mentions": [{"name": "DemoBot"}],
+                "sender": {"id": "ou_1", "sender_type": "user", "name": "Bob"},
+            },
+            ensure_ascii=False,
+        )
+        ev = plat.parse_realtime_event_line(rt_line)
+        self.assertIsNotNone(ev)
+        assert ev is not None
+        self.assertEqual(ev.message_id, "om_rt_1")
+        self.assertEqual(ev.chat_type, "open_group")
+
 
 if __name__ == "__main__":
     unittest.main()

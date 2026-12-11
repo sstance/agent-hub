@@ -9,7 +9,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from config.loader import WorkspaceConfig, load_workspace, register_bot
 from core.types import IncomingEvent, PlatformAdapter
@@ -354,6 +354,37 @@ class HubEngine:
         except TypeError:
             self.platform.send_to_owner(title, body)
 
+    def _make_progress_updater(
+        self,
+        status_mid: Optional[str],
+        title: str,
+        header_line: str,
+        min_interval_sec: float = 2.0,
+    ) -> Optional[Callable[[str], None]]:
+        """Return a throttled callback that patches the orange status card in-place with live steps."""
+        updater = getattr(self.platform, "update_owner_card", None)
+        if not status_mid or not callable(updater):
+            return None
+        state = {"last_ts": 0.0, "steps": []}
+
+        def _on_progress(step: str) -> None:
+            now = time.time()
+            steps: List[str] = state["steps"]
+            if not steps or steps[-1] != step:
+                steps.append(step)
+                if len(steps) > 5:
+                    del steps[:-5]
+            if now - state["last_ts"] < min_interval_sec:
+                return
+            state["last_ts"] = now
+            body = f"{header_line}\n\n" + "\n".join(f"- {s}" for s in steps)
+            try:
+                updater(status_mid, title, body, template="orange")
+            except Exception:
+                pass
+
+        return _on_progress
+
     def _send_status_card(self, title: str, body: str) -> Optional[str]:
         try:
             return self.platform.send_to_owner(title, body, template="orange")  # type: ignore[call-arg]
@@ -402,22 +433,29 @@ class HubEngine:
 
         spec, _, _ = self.brain.route_event(event)
         img_hint = f"（含 {len(img_paths)} 张图片）" if img_paths else ""
+        status_title = "⏳ 思考中…" if not spec else f"⏳ 正在处理 · {spec.id}"
+        status_header = f"已收到 **{event.sender_name}** 的消息{img_hint}，正在调用 AI 处理…"
         status_mid = _post(
-            "⏳ 思考中…" if not spec else f"⏳ 正在处理 · {spec.id}",
-            f"已收到 **{event.sender_name}** 的消息{img_hint}，正在调用 AI 处理，请稍候…",
+            status_title,
+            status_header,
             template="orange",
             reply_to=event.message_id,
         )
+        progress_cb = self._make_progress_updater(status_mid, status_title, status_header)
 
         task_payload = self._with_doc_context(cleaned, event)
+        session_key = spec.id if spec else "master"
+        prev_sid = self.state.get_chat_session(event.chat_id, session_key)
         if spec:
             res = self.brain.run_bot_task(
                 spec.id,
                 task_payload,
-                ephemeral=True,
+                ephemeral=False,
                 dry_run=self.dry_run,
                 history_text=history_text,
                 image_paths=img_paths,
+                session_id=prev_sid,
+                on_progress=progress_cb,
             )
             title_ok = f"agent-hub · {spec.name}"
         else:
@@ -426,8 +464,14 @@ class HubEngine:
                 dry_run=self.dry_run,
                 history_text=history_text,
                 image_paths=img_paths,
+                session_id=prev_sid,
+                ephemeral=False,
+                on_progress=progress_cb,
             )
             title_ok = "agent-hub · AI 助理"
+
+        if res.ok and res.session_id:
+            self.state.set_chat_session(event.chat_id, session_key, res.session_id)
 
         if res.ok:
             body = (res.stdout or "(无回复)").strip()[:2800]
@@ -449,19 +493,24 @@ class HubEngine:
         owner_payload = self._with_doc_context(event.text, event)
         spec, confidence, reason = self.brain.route_event(event)
         if spec:
-            status_mid = self._send_status_card(
-                f"⏳ 正在执行 · {spec.id}",
-                f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}）{img_hint}，正在独立环境中干活，请稍候…",
-            )
+            s_title = f"⏳ 正在执行 · {spec.id}"
+            s_header = f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}）{img_hint}，正在独立环境中干活…"
+            status_mid = self._send_status_card(s_title, s_header)
+            progress_cb = self._make_progress_updater(status_mid, s_title, s_header)
+            prev_sid = self.state.get_chat_session(event.chat_id, spec.id)
             res = self.brain.run_bot_task(
                 spec.id,
                 owner_payload,
-                ephemeral=True,
+                ephemeral=False,
                 dry_run=self.dry_run,
                 history_text=history_text,
                 image_paths=img_paths,
                 access="write",  # owner's own direct instruction
+                session_id=prev_sid,
+                on_progress=progress_cb,
             )
+            if res.ok and res.session_id:
+                self.state.set_chat_session(event.chat_id, spec.id, res.session_id)
             if res.ok:
                 out = (res.stdout or "(无文本输出)").strip()
                 reply_body = f"**执行项目**：`{spec.id}`（{spec.name}）\n\n{out[:2500]}"
@@ -474,18 +523,24 @@ class HubEngine:
             self._send_or_update_owner(status_mid, f"❌ 执行失败 · {spec.id}", reply_body, template="red")
             return reply_body
 
-        # General / cross-project conversation: instant "thinking" status card -> update in-place with real AI reply
-        status_mid = self._send_status_card(
-            "⏳ agent-hub · 主脑思考中…",
-            f"已收到你的消息{img_hint}，正在结合上下文调用隔离主脑模型处理，请稍候…",
-        )
+        # General / cross-project conversation: instant "thinking" status card -> live progress -> real AI reply
+        m_title = "⏳ agent-hub · 主脑思考中…"
+        m_header = f"已收到你的消息{img_hint}，正在结合上下文调用隔离主脑模型处理…"
+        status_mid = self._send_status_card(m_title, m_header)
+        progress_cb = self._make_progress_updater(status_mid, m_title, m_header)
+        prev_sid = self.state.get_chat_session(event.chat_id, "master")
         res = self.brain.run_master_chat(
             owner_payload,
             dry_run=self.dry_run,
             history_text=history_text,
             image_paths=img_paths,
             access="write",
+            session_id=prev_sid,
+            ephemeral=False,
+            on_progress=progress_cb,
         )
+        if res.ok and res.session_id:
+            self.state.set_chat_session(event.chat_id, "master", res.session_id)
         if res.ok:
             body = (res.stdout or "(无回复)").strip()[:2800]
             self.state.append_chat_turn(event.chat_id, "assistant", body[:2000])

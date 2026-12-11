@@ -70,6 +70,8 @@ class AgentRunOptions:
     #                 "write" = workspace-write inside cwd (owner-approved or owner-direct tasks).
     access: str = "read"
     network: bool = False
+    session_id: Optional[str] = None
+    on_progress: Optional[Callable[[str], None]] = None
     timeout_sec: int = 600
     dry_run: bool = False
 
@@ -84,6 +86,8 @@ class AgentRunResult:
     stderr: str
     command: List[str]
     isolated_home: Path
+    session_id: Optional[str] = None
+    usage: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

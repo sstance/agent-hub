@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -205,6 +206,7 @@ class FeishuUserPlatform(PlatformAdapter):
         self.media_dir = (media_dir or Path("/tmp/agent-hub-media")).expanduser()
         self.lark_bin = shutil.which("lark-cli") or "lark-cli"
         self._last_group_scan_ts: float = 0.0
+        self._realtime_active: bool = False
 
     def download_message_image(self, message_id: str, image_key: str) -> Optional[Path]:
         """Download a Feishu image resource via `lark-cli im +messages-resources-download` into `media_dir`."""
@@ -438,6 +440,96 @@ class FeishuUserPlatform(PlatformAdapter):
             )
         return coalesce_burst_events(events)
 
+    def parse_realtime_event_line(self, line: str) -> Optional[IncomingEvent]:
+        """Parse one NDJSON line from `lark-cli event consume im.message.receive_v1 --as bot`."""
+        stripped = str(line or "").strip()
+        if not stripped or not stripped.startswith("{"):
+            return None
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(obj, dict):
+            return None
+
+        # Support flat lark-cli event payload OR nested `data` / `event.message` envelopes
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
+        if isinstance(data.get("event"), dict) and isinstance(data["event"].get("message"), dict):
+            ev_box = data["event"]
+            msg_obj = dict(ev_box["message"])
+            if "sender" in ev_box and "sender" not in msg_obj:
+                msg_obj["sender"] = ev_box["sender"]
+        else:
+            msg_obj = dict(data)
+
+        chat_id = str(msg_obj.get("chat_id", "")).strip()
+        mid = str(msg_obj.get("message_id") or msg_obj.get("id") or "").strip()
+        if not chat_id or not mid:
+            return None
+        msg_obj["message_id"] = mid
+
+        if chat_id == self.owner_chat_id:
+            ctype = "p2p"
+        elif chat_id in self.open_chats:
+            ctype = "open_group"
+        elif chat_id in self.watch_chats:
+            ctype = "group"
+        else:
+            return None
+
+        events = self.normalize_messages(chat_id, ctype, [msg_obj])
+        return events[0] if events else None
+
+    def _start_realtime_listener(self, on_event: Callable[[IncomingEvent], Optional[str]]) -> None:
+        """Background thread consuming `im.message.receive_v1` via lark-cli event bus (no app_secret needed)."""
+        if self.dry_run:
+            return
+
+        def _loop() -> None:
+            backoff = 15
+            while True:
+                cmd = [self.lark_bin, "event", "consume", "im.message.receive_v1", "--as", self.owner_notify_as]
+                proc: Optional[subprocess.Popen] = None
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        bufsize=1,
+                    )
+                    # Wait briefly to verify the event bus didn't immediately reject startup
+                    time.sleep(2.0)
+                    if proc.poll() is not None:
+                        err = (proc.stderr.read() if proc.stderr else "").strip()
+                        print(f"[feishu-realtime] Unavailable (falling back to polling): {err[:180]}")
+                        self._realtime_active = False
+                    else:
+                        self._realtime_active = True
+                        backoff = 15
+                        print("[feishu-realtime] Subscribed to im.message.receive_v1 (sub-second push active)")
+                        assert proc.stdout is not None
+                        for line in proc.stdout:
+                            ev = self.parse_realtime_event_line(line)
+                            if ev is not None:
+                                try:
+                                    on_event(ev)
+                                except Exception as exc:
+                                    print(f"[feishu-realtime] Dispatch error: {exc}")
+                        proc.wait()
+                except Exception as exc:
+                    print(f"[feishu-realtime] Listener error: {exc}")
+                finally:
+                    self._realtime_active = False
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 120)
+
+        t = threading.Thread(target=_loop, name="feishu-realtime", daemon=True)
+        t.start()
+
     def poll_once(
         self,
         on_event: Callable[[IncomingEvent], Optional[str]],
@@ -445,7 +537,7 @@ class FeishuUserPlatform(PlatformAdapter):
         on_bot_chats: Optional[Callable[[List[dict]], None]] = None,
         on_tick: Optional[Callable[[], None]] = None,
     ) -> int:
-        """Poll all configured watch chats + open-bot chats + owner control chat once."""
+        """Poll configured watch chats (+ open-bot & owner chats as fallback when realtime isn't active)."""
         if on_tick is not None:
             try:
                 on_tick()
@@ -487,9 +579,11 @@ class FeishuUserPlatform(PlatformAdapter):
         on_bot_chats: Optional[Callable[[List[dict]], None]] = None,
         on_tick: Optional[Callable[[], None]] = None,
     ) -> None:
+        if not once:
+            self._start_realtime_listener(on_event)
         print(
-            f"[feishu-user] Polling {len(self.watch_chats)} group(s) + {len(self.open_chats)} open-bot group(s) + owner chat every {self.poll_interval_sec}s "
-            f"(identity={self.identity}, dry_run={self.dry_run})"
+            f"[feishu-user] Polling {len(self.watch_chats)} group(s) + {len(self.open_chats)} open-bot group(s) + owner chat "
+            f"(base={self.poll_interval_sec}s, realtime_slowdown=30s, identity={self.identity}, dry_run={self.dry_run})"
         )
         while True:
             try:
@@ -498,7 +592,8 @@ class FeishuUserPlatform(PlatformAdapter):
                 print(f"[feishu-user] Poll error: {exc}")
             if once:
                 break
-            time.sleep(self.poll_interval_sec)
+            sleep_sec = max(self.poll_interval_sec, 30) if self._realtime_active else self.poll_interval_sec
+            time.sleep(sleep_sec)
 
     def _build_send_cmd(
         self,
