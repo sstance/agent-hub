@@ -1,0 +1,151 @@
+"""End-to-end tests for v0.2 mobile Feishu loop: noise filter, burst coalescing, 2-step approval & delivery."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from typing import List, Tuple
+
+import agents  # noqa: F401
+import channels  # noqa: F401
+from channels.feishu_user import FeishuUserPlatform, coalesce_burst_events, extract_feishu_text
+from config.loader import init_workspace, load_workspace, register_bot
+from core.types import IncomingEvent, PlatformAdapter
+from hub.engine import HubEngine, is_noise_message
+
+
+class MockPlatform(PlatformAdapter):
+    name = "mock"
+
+    def __init__(self) -> None:
+        self.owner_notices: List[Tuple[str, str]] = []
+        self.group_replies: List[Tuple[str, str, str]] = []
+
+    def start(self, on_event) -> None:
+        pass
+
+    def send_to_owner(self, title: str, body: str) -> None:
+        self.owner_notices.append((title, body))
+
+    def reply(self, event: IncomingEvent, body: str) -> None:
+        self.group_replies.append((event.chat_id, event.message_id, body))
+
+
+class TestV02FeishuLoop(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "ws"
+        init_workspace(self.root, with_demo=False)
+        p_alpha = Path(self.tmp.name) / "proj_alpha"
+        p_beta = Path(self.tmp.name) / "proj_beta"
+        p_alpha.mkdir()
+        p_beta.mkdir()
+        register_bot(self.root, "alpha", "Alpha Analytics", p_alpha, keywords=["alpha", "metrics"], bound_chats=["oc_alpha"])
+        register_bot(self.root, "beta", "Beta Billing", p_beta, keywords=["beta", "invoice"])
+
+        # Configure owner_chat_id in projects.json
+        pjson = self.root / "projects.json"
+        data = json.loads(pjson.read_text(encoding="utf-8"))
+        data["feishu"]["owner_name"] = "Alex"
+        data["feishu"]["owner_chat_id"] = "oc_owner_dm"
+        data["feishu"]["watch_chats"] = ["oc_alpha"]
+        pjson.write_text(json.dumps(data), encoding="utf-8")
+
+        self.cfg = load_workspace(self.root)
+        self.plat = MockPlatform()
+        self.engine = HubEngine(self.cfg, self.plat, dry_run=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_noise_filter_and_dedup(self) -> None:
+        self.assertTrue(is_noise_message("收到"))
+        self.assertTrue(is_noise_message("@Alex 好的！"))
+        self.assertFalse(is_noise_message("@Alex 帮我看下 alpha 指标异常"))
+
+        ev_noise = IncomingEvent("feishu-user", "oc_alpha", "group", "m_noise", "Alice", "好的")
+        self.assertIsNone(self.engine.handle_event(ev_noise))
+        self.assertEqual(len(self.plat.owner_notices), 0)
+
+        ev_real = IncomingEvent("feishu-user", "oc_alpha", "group", "m_1", "Alice", "@Alex 跑一下今日报表")
+        out1 = self.engine.handle_event(ev_real)
+        self.assertIsNotNone(out1)
+        self.assertIn("#T001", out1)
+        # Duplicate message_id must be ignored
+        self.assertIsNone(self.engine.handle_event(ev_real))
+
+    def test_mobile_two_step_approval_and_delivery(self) -> None:
+        # 1. Colleague triggers in group -> pending_confirm card sent to owner, NO group reply yet
+        ev = IncomingEvent("feishu-user", "oc_alpha", "group", "m_10", "Bob", "@Alex 检查一下指标")
+        self.engine.handle_event(ev)
+        self.assertEqual(len(self.plat.group_replies), 0)
+        self.assertEqual(self.engine.state.get_task("T001").status, "pending_confirm")
+
+        # 2. Owner replies "确认 #T001" on phone -> runs isolated Codex dry-run -> awaiting_delivery
+        cmd1 = IncomingEvent("feishu-user", "oc_owner_dm", "p2p", "m_11", "Alex", "确认 #T001")
+        r1 = self.engine.handle_event(cmd1)
+        self.assertIn("执行完成", r1)
+        self.assertEqual(self.engine.state.get_task("T001").status, "awaiting_delivery")
+        self.assertEqual(len(self.plat.group_replies), 0)
+
+        # 3. Owner replies "确认 #T001" again -> delivers preview back to original group
+        cmd2 = IncomingEvent("feishu-user", "oc_owner_dm", "p2p", "m_12", "Alex", "确认 #T001")
+        r2 = self.engine.handle_event(cmd2)
+        self.assertIn("已发回原会话", r2)
+        self.assertEqual(self.engine.state.get_task("T001").status, "delivered")
+        self.assertEqual(len(self.plat.group_replies), 1)
+        self.assertEqual(self.plat.group_replies[0][0], "oc_alpha")
+
+    def test_switch_and_cancel_commands(self) -> None:
+        ev = IncomingEvent("feishu-user", "oc_misc", "p2p", "m_20", "Bob", "帮我查个奇怪的问题")
+        self.engine.handle_event(ev)
+        self.assertEqual(self.engine.state.get_task("T001").bot_id, "unassigned")
+
+        # Switch to beta
+        sw = IncomingEvent("feishu-user", "oc_owner_dm", "p2p", "m_21", "Alex", "切换 #T001 beta")
+        out = self.engine.handle_event(sw)
+        self.assertIn("改派给 `beta`", out)
+        self.assertEqual(self.engine.state.get_task("T001").bot_id, "beta")
+
+        # Cancel
+        cn = IncomingEvent("feishu-user", "oc_owner_dm", "p2p", "m_22", "Alex", "取消 #T001")
+        self.engine.handle_event(cn)
+        self.assertEqual(self.engine.state.get_task("T001").status, "cancelled")
+
+    def test_feishu_payload_parsing_and_burst_coalescing(self) -> None:
+        self.assertEqual(
+            extract_feishu_text({"msg_type": "text", "body": {"content": '{"text":"hello world"}'}}),
+            "hello world",
+        )
+        self.assertEqual(
+            extract_feishu_text({"msg_type": "image", "body": {"content": '{"image_key":"img_123"}'}}),
+            "[图片附件: img_123]",
+        )
+        self.assertEqual(
+            extract_feishu_text({"msg_type": "merge_forward", "body": {"content": "{}"}}),
+            "[合并转发聊天记录]",
+        )
+
+        # Burst coalescing within 15s from same sender/chat/thread
+        e1 = IncomingEvent("feishu-user", "oc_1", "p2p", "m1", "Bob", "第一句", raw={"create_time_sec": 1000})
+        e2 = IncomingEvent("feishu-user", "oc_1", "p2p", "m2", "Bob", "补充细节", raw={"create_time_sec": 1008})
+        e3 = IncomingEvent("feishu-user", "oc_1", "p2p", "m3", "Bob", "半小时后的新事", raw={"create_time_sec": 2800})
+        merged = coalesce_burst_events([e1, e2, e3], window_sec=15)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0].text, "第一句\n补充细节")
+
+        # Mention filtering in group chat
+        plat = FeishuUserPlatform(owner_name="Alex", owner_chat_id="oc_owner_dm")
+        items = [
+            {"message_id": "g1", "msg_type": "text", "create_time": "1700000000000", "body": {"content": '{"text":"闲聊"}'}, "mentions": []},
+            {"message_id": "g2", "msg_type": "text", "create_time": "1700000005000", "body": {"content": '{"text":"@Alex 修个bug"}'}, "mentions": [{"name": "Alex"}]},
+        ]
+        norm = plat.normalize_messages("oc_alpha", "group", items)
+        self.assertEqual(len(norm), 1)
+        self.assertEqual(norm[0].message_id, "g2")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -72,5 +72,5 @@ python3 -m cmd.cli run analytics "Check today's report pipeline" --ephemeral --d
 ## Roadmap
 
 - **v0.1 (Done)**: Core Hub-and-Spoke engine, two-tier Markdown memory, `ask-master` pruning, isolated `CODEX_HOME` adapter, Script-First idempotent scheduler, CLI & tests.
-- **v0.2**: Continuous `feishu-user` (`lark-cli`) & `feishu-bot` (WebSocket) polling/event loop + mobile approval cards + thread-based DM splitting.
-- **v0.3**: Native MCP server exposing `ask-master`, Claude Code adapter (`CLAUDE_CONFIG_DIR` isolation), and morning digest push.
+- **v0.2 (Done)**: Mobile-first `feishu-user` (`lark-cli`) polling loop, noise filter, 15s burst coalescing, SQLite task ledger, 2-step mobile approval commands (`确认 #T001` / `切换 #T001 <bot>` / `取消 #T001` / `状态`), and `daemon render` keep-awake plist.
+- **v0.3 (Next)**: Official `feishu-bot` WebSocket interactive cards, native MCP server exposing `ask-master`, Claude Code adapter (`CLAUDE_CONFIG_DIR` isolation), and morning digest push.

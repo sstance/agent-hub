@@ -13,9 +13,14 @@ from typing import List, Optional
 import agents  # noqa: F401
 import channels  # noqa: F401
 
+from channels.cli_repl import CliReplPlatform
+from channels.feishu_user import FeishuUserPlatform
 from config.loader import DEFAULT_WORKSPACE_DIR, init_workspace, load_workspace, register_bot
 from core.registry import list_agents, list_platforms
+from daemon.launchd import render_launchd_plist
+from hub.engine import HubEngine
 from hub.master import MasterBrain
+from hub.state import HubStateStore
 from memory.store import MemoryStore
 
 
@@ -74,6 +79,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--ephemeral", action="store_true", help="Run without saving session history")
     p_run.add_argument("--dry-run", action="store_true", help="Print isolated execution plan without invoking CLI")
 
+    # serve (v0.2 mobile Feishu loop or local REPL)
+    p_serve = sub.add_parser("serve", help="Start the mobile Feishu polling loop or local REPL")
+    p_serve.add_argument("--platform", default="feishu-user", choices=["feishu-user", "cli"])
+    p_serve.add_argument("--once", action="store_true", help="Poll once and exit")
+    p_serve.add_argument("--dry-run", action="store_true", help="Simulate Codex & Feishu sends without side effects")
+
+    # tasks (unified ledger & mobile approval)
+    p_tasks = sub.add_parser("tasks", help="Inspect or approve tasks in the unified task ledger")
+    tasks_sub = p_tasks.add_subparsers(dest="tasks_cmd", required=True)
+    tasks_sub.add_parser("list", help="List recent tasks")
+    p_tapp = tasks_sub.add_parser("approve", help="Approve pending execution or delivery for a task ID")
+    p_tapp.add_argument("task_id", help="Task ID such as T001")
+    p_tapp.add_argument("--dry-run", action="store_true")
+
+    # daemon
+    p_daemon = sub.add_parser("daemon", help="Generate macOS launchd keep-awake daemon config")
+    d_sub = p_daemon.add_subparsers(dest="daemon_cmd", required=True)
+    p_dren = d_sub.add_parser("render", help="Print launchd plist with caffeinate keep-awake")
+    p_dren.add_argument("--label", default="io.agent-hub.daemon")
+    p_dren.add_argument("--no-keep-awake", action="store_true")
+
     # doctor
     sub.add_parser("doctor", help="Inspect installed CLI harnesses, platforms, and workspace status")
 
@@ -98,6 +124,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         for binary in ("codex", "agy", "claude", "lark-cli"):
             print(f"  {binary}: {shutil.which(binary) or 'not found'}")
         print(f"Workspace ({ws}): {'initialized' if (ws / 'projects.json').exists() else 'not initialized'}")
+        return 0
+
+    if args.command == "daemon" and args.daemon_cmd == "render":
+        plist = render_launchd_plist(
+            label=args.label,
+            python_bin=sys.executable,
+            workspace=ws.expanduser().resolve(),
+            keep_awake=not args.no_keep_awake,
+        )
+        print(plist)
         return 0
 
     if args.command == "bot":
@@ -152,6 +188,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         if res.stderr:
             print(res.stderr, file=sys.stderr)
         return res.exit_code
+
+    if args.command == "tasks":
+        state = HubStateStore(cfg.state_db_path)
+        if args.tasks_cmd == "list":
+            rows = state.list_tasks()
+            if not rows:
+                print("(no tasks)")
+                return 0
+            for t in rows:
+                print(f"#{t.task_id} [{t.status}] bot={t.bot_id} src={t.source_chat_id} :: {t.raw_text[:60]}")
+            return 0
+        if args.tasks_cmd == "approve":
+            plat = FeishuUserPlatform(
+                identity=cfg.feishu.identity,
+                owner_name=cfg.feishu.owner_name,
+                owner_chat_id=cfg.feishu.owner_chat_id,
+                watch_chats=cfg.feishu.watch_chats,
+                dry_run=args.dry_run,
+            )
+            engine = HubEngine(cfg, plat, dry_run=args.dry_run)
+            print(engine.approve_task(args.task_id))
+            return 0
+
+    if args.command == "serve":
+        if args.platform == "cli":
+            plat = CliReplPlatform()
+            engine = HubEngine(cfg, plat, dry_run=args.dry_run)
+            plat.start(lambda ev: engine.handle_event(ev) or "(ignored noise)")
+            return 0
+        plat = FeishuUserPlatform(
+            identity=cfg.feishu.identity,
+            owner_name=cfg.feishu.owner_name,
+            owner_chat_id=cfg.feishu.owner_chat_id,
+            watch_chats=cfg.feishu.watch_chats,
+            poll_interval_sec=cfg.feishu.poll_interval_sec,
+            dry_run=args.dry_run,
+        )
+        engine = HubEngine(cfg, plat, dry_run=args.dry_run)
+        plat.start(engine.handle_event, once=args.once)
+        return 0
 
     return 0
 

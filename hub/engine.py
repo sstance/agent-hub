@@ -1,0 +1,204 @@
+"""End-to-end Hub Engine: noise filtering, mobile owner approval loop, isolated execution, and delivery."""
+
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+from config.loader import WorkspaceConfig
+from core.types import IncomingEvent, PlatformAdapter
+from hub.master import MasterBrain
+from hub.state import HubStateStore, TaskRecord
+
+
+# Short acknowledgments / small talk that should never wake a coding agent
+_NOISE_PATTERNS = {
+    "ok",
+    "okay",
+    "好的",
+    "好",
+    "收到",
+    "嗯",
+    "嗯嗯",
+    "谢谢",
+    "多谢",
+    "辛苦了",
+    "知道了",
+    "明白",
+    "666",
+    "1",
+    "+1",
+}
+
+
+def is_noise_message(text: str) -> bool:
+    cleaned = re.sub(r"@\S+", "", text).strip().lower()
+    cleaned = re.sub(r"[\s!！。.,，~～?？]+$", "", cleaned)
+    if not cleaned:
+        return True
+    if cleaned in _NOISE_PATTERNS:
+        return True
+    if len(cleaned) <= 1:
+        return True
+    return False
+
+
+class HubEngine:
+    """Coordinates incoming IM events, owner approval gate, isolated sub-bot runs, and delivery."""
+
+    def __init__(
+        self,
+        cfg: WorkspaceConfig,
+        platform: PlatformAdapter,
+        dry_run: bool = False,
+    ) -> None:
+        self.cfg = cfg
+        self.platform = platform
+        self.dry_run = dry_run
+        self.brain = MasterBrain(cfg)
+        self.state = HubStateStore(cfg.state_db_path)
+
+    def handle_event(self, event: IncomingEvent) -> Optional[str]:
+        """Process one normalized incoming event. Returns a summary string if acted upon, else None."""
+        if self.state.is_processed(event.message_id):
+            return None
+        self.state.mark_processed(event.message_id, event.chat_id)
+
+        # 1. Check if this is an owner control command (from owner DM or local CLI)
+        if self._is_owner_control_chat(event):
+            cmd_reply = self._try_handle_owner_command(event.text)
+            if cmd_reply is not None:
+                self.platform.send_to_owner("指令回执", cmd_reply)
+                return cmd_reply
+
+        # 2. Drop trivial acknowledgments / noise
+        if is_noise_message(event.text):
+            return None
+
+        # 3. Route to an isolated project bot
+        spec, confidence, reason = self.brain.route_event(event)
+        bot_id = spec.id if spec else "unassigned"
+        thread_id = event.thread_id or event.message_id
+
+        rec = self.state.create_task(
+            platform=event.platform,
+            source_chat_id=event.chat_id,
+            source_message_id=event.message_id,
+            thread_id=thread_id,
+            sender_name=event.sender_name,
+            raw_text=event.text,
+            bot_id=bot_id,
+            confidence=confidence,
+            status="pending_confirm",
+        )
+
+        # 4. Human-in-the-Loop mobile approval prompt to owner (never auto-reply in group)
+        candidates = ", ".join(sorted(self.cfg.bots.keys())) or "(无)"
+        if spec:
+            card_body = (
+                f"任务编号：**#{rec.task_id}**\n"
+                f"来源：`{event.chat_id}` · {event.sender_name}\n"
+                f"内容：{event.text}\n"
+                f"命中项目 Bot：**{spec.id}** ({spec.name}) · 置信度 {int(confidence * 100)}% ({reason})\n\n"
+                f"手机回复：\n"
+                f"- `确认 #{rec.task_id}` → 派给 {spec.id}（隔离环境执行）\n"
+                f"- `切换 #{rec.task_id} <bot_id>` → 改派其他项目（可选：{candidates}）\n"
+                f"- `取消 #{rec.task_id}` → 忽略此条"
+            )
+        else:
+            card_body = (
+                f"任务编号：**#{rec.task_id}**（未自动匹配到已有项目）\n"
+                f"来源：`{event.chat_id}` · {event.sender_name}\n"
+                f"内容：{event.text}\n\n"
+                f"手机回复：\n"
+                f"- `切换 #{rec.task_id} <bot_id>` → 指定项目（可选：{candidates}）\n"
+                f"- `取消 #{rec.task_id}` → 忽略此条"
+            )
+
+        self.platform.send_to_owner(f"新任务待确认 #{rec.task_id}", card_body)
+        return card_body
+
+    def approve_task(self, task_id: str) -> str:
+        """Advance a task through its 2-step mobile gate: pending_confirm -> execute; awaiting_delivery -> send."""
+        rec = self.state.get_task(task_id)
+        if not rec:
+            return f"未找到任务 #{task_id}"
+
+        if rec.status == "pending_confirm":
+            if rec.bot_id not in self.cfg.bots:
+                return f"任务 #{rec.task_id} 尚未绑定有效项目 Bot（当前：{rec.bot_id}），请先回复 `切换 #{rec.task_id} <bot_id>`。"
+            self.state.update_task(rec.task_id, status="running")
+            res = self.brain.run_bot_task(
+                rec.bot_id,
+                rec.raw_text,
+                ephemeral=False,
+                dry_run=self.dry_run,
+            )
+            if res.ok:
+                draft = (res.stdout or "(无文本输出)").strip()
+                self.state.update_task(rec.task_id, status="awaiting_delivery", draft_reply=draft)
+                return (
+                    f"任务 **#{rec.task_id}** 已由 `{rec.bot_id}` 执行完成（隔离目录：`{res.isolated_home}`）。\n\n"
+                    f"--- 结果预览 ---\n{draft[:1200]}\n\n"
+                    f"回复 `确认 #{rec.task_id}` 将结果发回原群，或回复 `取消 #{rec.task_id}` 仅本地留存。"
+                )
+            err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
+            self.state.update_task(rec.task_id, status="failed", draft_reply=err)
+            return f"任务 **#{rec.task_id}** 执行失败：\n{err[:800]}"
+
+        if rec.status == "awaiting_delivery":
+            origin = IncomingEvent(
+                platform=rec.platform,
+                chat_id=rec.source_chat_id,
+                chat_type="group",
+                message_id=rec.source_message_id,
+                sender_name=rec.sender_name,
+                text=rec.raw_text,
+                thread_id=rec.thread_id,
+            )
+            self.platform.reply(origin, rec.draft_reply)
+            self.state.update_task(rec.task_id, status="delivered")
+            return f"任务 **#{rec.task_id}** 已发回原会话 `{rec.source_chat_id}` 并标记完成。"
+
+        return f"任务 #{rec.task_id} 当前状态为 `{rec.status}`，无需再次确认。"
+
+    def _is_owner_control_chat(self, event: IncomingEvent) -> bool:
+        if event.chat_type == "cli":
+            return True
+        if self.cfg.feishu.owner_chat_id and event.chat_id == self.cfg.feishu.owner_chat_id:
+            return True
+        return False
+
+    def _try_handle_owner_command(self, text: str) -> Optional[str]:
+        s = text.strip()
+        m_ok = re.match(r"^(?:确认|ok|approve)\s+#?(T\d+)$", s, re.I)
+        if m_ok:
+            return self.approve_task(m_ok.group(1))
+
+        m_cancel = re.match(r"^(?:取消|cancel)\s+#?(T\d+)$", s, re.I)
+        if m_cancel:
+            tid = m_cancel.group(1).upper()
+            rec = self.state.get_task(tid)
+            if not rec:
+                return f"未找到任务 #{tid}"
+            self.state.update_task(tid, status="cancelled")
+            return f"已取消任务 #{tid}。"
+
+        m_switch = re.match(r"^(?:切换|switch)\s+#?(T\d+)\s+([a-zA-Z0-9_-]+)$", s, re.I)
+        if m_switch:
+            tid, new_bot = m_switch.group(1).upper(), m_switch.group(2)
+            if new_bot not in self.cfg.bots:
+                return f"未知项目 Bot `{new_bot}`，可用：{', '.join(sorted(self.cfg.bots.keys()))}"
+            self.state.update_task(tid, bot_id=new_bot, status="pending_confirm")
+            return f"已将任务 #{tid} 改派给 `{new_bot}`。回复 `确认 #{tid}` 开始执行。"
+
+        if s.lower() in {"状态", "status", "tasks"}:
+            tasks = self.state.list_tasks(limit=10)
+            if not tasks:
+                return "当前没有任务记录。"
+            lines = ["当前最近任务："]
+            for t in tasks:
+                lines.append(f"- **#{t.task_id}** [{t.status}] `{t.bot_id}` · {t.raw_text[:40]}")
+            return "\n".join(lines)
+
+        return None

@@ -29,10 +29,20 @@ logs/
 
 
 @dataclass
+class FeishuConfig:
+    owner_name: str = ""
+    owner_chat_id: str = ""
+    identity: str = "user"  # "user" (lark-cli personal) | "bot"
+    poll_interval_sec: int = 30
+    watch_chats: List[str] = field(default_factory=list)
+
+
+@dataclass
 class WorkspaceConfig:
     root: Path
     default_harness: str = "codex"
     codex_homes_root: Path = field(default_factory=lambda: Path.home() / ".codex-agent-hub")
+    feishu: FeishuConfig = field(default_factory=FeishuConfig)
     bots: Dict[str, BotSpec] = field(default_factory=dict)
     schedules: List[ScheduleJob] = field(default_factory=list)
 
@@ -95,6 +105,13 @@ def init_workspace(root: Path, with_demo: bool = True) -> WorkspaceConfig:
         initial_data = {
             "default_harness": "codex",
             "codex_homes_root": str(Path.home() / ".codex-agent-hub"),
+            "feishu": {
+                "owner_name": "",
+                "owner_chat_id": "",
+                "identity": "user",
+                "poll_interval_sec": 30,
+                "watch_chats": [],
+            },
             "bots": [],
         }
         if with_demo:
@@ -206,12 +223,20 @@ def load_workspace(root: Path) -> WorkspaceConfig:
         )
 
     data = json.loads(projects_json.read_text(encoding="utf-8"))
+    fraw = data.get("feishu") or {}
     cfg = WorkspaceConfig(
         root=root,
         default_harness=data.get("default_harness", "codex"),
         codex_homes_root=Path(
             data.get("codex_homes_root", str(Path.home() / ".codex-agent-hub"))
         ).expanduser(),
+        feishu=FeishuConfig(
+            owner_name=fraw.get("owner_name", ""),
+            owner_chat_id=fraw.get("owner_chat_id", ""),
+            identity=fraw.get("identity", "user"),
+            poll_interval_sec=int(fraw.get("poll_interval_sec", 30)),
+            watch_chats=list(fraw.get("watch_chats", [])),
+        ),
     )
 
     for raw in data.get("bots", []):
