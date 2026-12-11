@@ -82,10 +82,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--ephemeral", action="store_true", help="Run without saving session history")
     p_run.add_argument("--dry-run", action="store_true", help="Print isolated execution plan without invoking CLI")
 
-    # serve (v0.2 mobile Feishu loop or local REPL)
-    p_serve = sub.add_parser("serve", help="Start the mobile Feishu polling loop or local REPL")
-    p_serve.add_argument("--platform", default="feishu-user", choices=["feishu-user", "cli"])
-    p_serve.add_argument("--once", action="store_true", help="Poll once and exit")
+    # serve (mobile Feishu real-time WebSocket, polling loop, or local REPL)
+    p_serve = sub.add_parser("serve", help="Start Feishu real-time WebSocket (feishu-bot), polling (feishu-user), or local REPL")
+    p_serve.add_argument("--platform", default="feishu-bot", choices=["feishu-bot", "feishu-user", "cli"])
+    p_serve.add_argument("--once", action="store_true", help="Poll once and exit (feishu-user only)")
     p_serve.add_argument("--dry-run", action="store_true", help="Simulate Codex & Feishu sends without side effects")
 
     # tasks (unified ledger & mobile approval)
@@ -259,6 +259,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             plat = CliReplPlatform()
             engine = HubEngine(cfg, plat, dry_run=args.dry_run)
             plat.start(lambda ev: engine.handle_event(ev) or "(ignored noise)")
+            return 0
+        if args.platform == "feishu-bot":
+            plat = FeishuBotPlatform(
+                owner_chat_id=cfg.feishu.owner_chat_id,
+                owner_name=cfg.feishu.owner_name,
+                app_id=cfg.feishu.app_id,
+                app_secret=cfg.feishu.app_secret,
+                dry_run=args.dry_run,
+            )
+            engine = HubEngine(cfg, plat, dry_run=args.dry_run)
+            plat.start(engine.handle_event, once=args.once)
             return 0
         plat = FeishuUserPlatform(
             identity=cfg.feishu.identity,

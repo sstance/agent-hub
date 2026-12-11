@@ -163,6 +163,20 @@ class TestV03McpClaudeCards(unittest.TestCase):
         engine = HubEngine(self.cfg, bot_plat, dry_run=True)
         self.assertIn("未找到任务 #T001", engine.handle_event(ev))
 
+        # Owner greeting in Master Brain P2P replies directly without creating a #T001 task
+        from core.types import IncomingEvent
+
+        hi_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_hi", "Alex", "你好")
+        hi_reply = engine.handle_event(hi_ev)
+        self.assertIn("主脑在线", hi_reply)
+        self.assertEqual(len(engine.state.list_tasks()), 0)
+
+        # Owner direct prompt mentioning a project runs directly without #T001 confirmation friction
+        direct_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_direct", "Alex", "帮我看下 alpha 数据")
+        direct_reply = engine.handle_event(direct_ev)
+        self.assertIn("alpha", direct_reply)
+        self.assertEqual(len(engine.state.list_tasks()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

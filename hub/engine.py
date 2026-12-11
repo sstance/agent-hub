@@ -31,6 +31,26 @@ _NOISE_PATTERNS = {
 }
 
 
+_GREETING_PATTERNS = {
+    "hi",
+    "hello",
+    "hey",
+    "你好",
+    "您好",
+    "在吗",
+    "在不在",
+    "help",
+    "帮助",
+    "菜单",
+}
+
+
+def is_greeting_message(text: str) -> bool:
+    cleaned = re.sub(r"@\S+", "", text).strip().lower()
+    cleaned = re.sub(r"[\s!！。.,，~～?？]+$", "", cleaned)
+    return cleaned in _GREETING_PATTERNS
+
+
 def is_noise_message(text: str) -> bool:
     cleaned = re.sub(r"@\S+", "", text).strip().lower()
     cleaned = re.sub(r"[\s!！。.,，~～?？]+$", "", cleaned)
@@ -64,14 +84,34 @@ class HubEngine:
             return None
         self.state.mark_processed(event.message_id, event.chat_id)
 
-        # 1. Check if this is an owner control command (from owner DM or local CLI)
+        # 1. Owner control chat (Master Brain direct P2P / CLI): direct conversation, no #T001 friction
         if self._is_owner_control_chat(event):
             cmd_reply = self._try_handle_owner_command(event.text)
             if cmd_reply is not None:
-                self.platform.send_to_owner("指令回执", cmd_reply)
+                self.platform.send_to_owner("主脑回执", cmd_reply)
                 return cmd_reply
 
-        # 2. Drop trivial acknowledgments / noise
+            if is_greeting_message(event.text):
+                bots_lines = "\n".join(
+                    f"- **`{b.id}`**（{b.name}）" for b in sorted(self.cfg.bots.values(), key=lambda x: x.id)
+                ) or "- （暂未注册项目 Bot）"
+                welcome = (
+                    "主脑在线，随时待命（实时模式 · 主 Codex 零污染）。\n\n"
+                    f"**当前已接入的项目 Bot：**\n{bots_lines}\n\n"
+                    "**你可以直接：**\n"
+                    "- 直接说需求（带项目关键词会自动路由到对应隔离 Bot 执行并回报）\n"
+                    "- 发 `状态` 查看任务台账\n"
+                    "- 群里同事 `@你` 的需求会先发确认卡到这里，由你拍板后再执行/回群"
+                )
+                self.platform.send_to_owner("agent-hub · 主脑在线", welcome)
+                return welcome
+
+            if is_noise_message(event.text):
+                return None
+
+            return self._handle_owner_direct_request(event)
+
+        # 2. Drop trivial acknowledgments / noise in external chats
         if is_noise_message(event.text):
             return None
 
@@ -161,6 +201,44 @@ class HubEngine:
             return f"任务 **#{rec.task_id}** 已发回原会话 `{rec.source_chat_id}` 并标记完成。"
 
         return f"任务 #{rec.task_id} 当前状态为 `{rec.status}`，无需再次确认。"
+
+    def _handle_owner_direct_request(self, event: IncomingEvent) -> str:
+        """Handle direct owner prompts in Master Brain P2P without requiring #T001 confirmation."""
+        spec, confidence, reason = self.brain.route_event(event)
+        if spec:
+            self.platform.send_to_owner(
+                f"主脑已派单 · {spec.id}",
+                f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}），正在独立环境中执行，请稍候…",
+            )
+            res = self.brain.run_bot_task(
+                spec.id,
+                event.text,
+                ephemeral=True,
+                dry_run=self.dry_run,
+            )
+            if res.ok:
+                out = (res.stdout or "(无文本输出)").strip()
+                reply_body = f"**执行项目**：`{spec.id}`（{spec.name}）\n\n{out[:2500]}"
+                self.platform.send_to_owner(f"执行完成 · {spec.id}", reply_body)
+                return reply_body
+            err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
+            reply_body = f"**执行项目**：`{spec.id}` 执行失败\n\n```\n{err[:1200]}\n```"
+            self.platform.send_to_owner(f"执行失败 · {spec.id}", reply_body)
+            return reply_body
+
+        # General / cross-project question: answer via Master Brain memory & catalog
+        ans = self.brain.ask_master("master", event.text, max_chars=1000)
+        if ans.sources:
+            src_list = "、".join(f"`{s}`" for s in ans.sources)
+            body = f"{ans.answer}\n\n**参考来源**：{src_list}"
+        else:
+            candidates = "、".join(f"`{b}`" for b in sorted(self.cfg.bots.keys())) or "无"
+            body = (
+                f"已收到：`{event.text}`\n\n"
+                f"暂未匹配到特定项目或已有记忆条目。如需派给某个项目 Bot 执行，可在消息里带上项目名（当前可用：{candidates}）。"
+            )
+        self.platform.send_to_owner("主脑回复", body)
+        return body
 
     def _is_owner_control_chat(self, event: IncomingEvent) -> bool:
         if event.chat_type == "cli":

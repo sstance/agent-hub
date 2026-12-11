@@ -35,6 +35,8 @@ class FeishuConfig:
     identity: str = "user"  # "user" (lark-cli personal) | "bot"
     poll_interval_sec: int = 30
     watch_chats: List[str] = field(default_factory=list)
+    app_id: str = ""
+    app_secret: str = ""
 
 
 @dataclass
@@ -236,6 +238,8 @@ def load_workspace(root: Path) -> WorkspaceConfig:
             identity=fraw.get("identity", "user"),
             poll_interval_sec=int(fraw.get("poll_interval_sec", 30)),
             watch_chats=list(fraw.get("watch_chats", [])),
+            app_id=fraw.get("app_id", ""),
+            app_secret=fraw.get("app_secret", ""),
         ),
     )
 
