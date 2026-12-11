@@ -66,6 +66,10 @@ class AgentRunOptions:
     ephemeral: bool = False
     extra_env: Dict[str, str] = field(default_factory=dict)
     image_paths: List[Path] = field(default_factory=list)
+    # Tiered sandbox: "read" = read-only, no writes (open groups / auto-diagnosis);
+    #                 "write" = workspace-write inside cwd (owner-approved or owner-direct tasks).
+    access: str = "read"
+    network: bool = False
     timeout_sec: int = 600
     dry_run: bool = False
 

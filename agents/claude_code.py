@@ -47,6 +47,7 @@ class ClaudeCodeAdapter(AgentAdapter):
             paths_str = "\n".join(f"- {p}" for p in opts.image_paths)
             prompt = f"{prompt}\n\n[Attached local images — inspect with Read tool]\n{paths_str}"
         cmd = [binary, "-p", prompt, "--output-format", "text"]
+        cmd.extend(["--permission-mode", "acceptEdits" if opts.access == "write" else "plan"])
         if opts.ephemeral:
             cmd.append("--no-session-persistence")
         return cmd

@@ -18,7 +18,7 @@ from channels.feishu_bot import FeishuBotPlatform, build_morning_digest_card
 from channels.feishu_user import FeishuUserPlatform
 from config.loader import DEFAULT_WORKSPACE_DIR, init_workspace, load_workspace, register_bot
 from core.registry import list_agents, list_platforms
-from daemon.launchd import render_launchd_plist
+from daemon.launchd import install_launchd, render_launchd_plist, uninstall_launchd
 from hub.engine import HubEngine
 from hub.master import MasterBrain
 from hub.state import HubStateStore
@@ -112,11 +112,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_tapp.add_argument("--dry-run", action="store_true")
 
     # daemon
-    p_daemon = sub.add_parser("daemon", help="Generate macOS launchd keep-awake daemon config")
+    p_daemon = sub.add_parser("daemon", help="Manage macOS launchd background hosting")
     d_sub = p_daemon.add_subparsers(dest="daemon_cmd", required=True)
     p_dren = d_sub.add_parser("render", help="Print launchd plist with caffeinate keep-awake")
     p_dren.add_argument("--label", default="io.agent-hub.daemon")
     p_dren.add_argument("--no-keep-awake", action="store_true")
+    p_dins = d_sub.add_parser("install", help="Sync code to workspace/app and load macOS LaunchAgents")
+    p_dins.add_argument("--no-ui", action="store_true", help="Skip installing the web workbench LaunchAgent")
+    p_dins.add_argument("--ui-port", type=int, default=8765)
+    p_dins.add_argument("--no-keep-awake", action="store_true")
+    d_sub.add_parser("uninstall", help="Unload and remove agent-hub macOS LaunchAgents")
 
     # mcp (v0.3 native Stdio MCP server)
     p_mcp = sub.add_parser("mcp", help="Run native Stdio MCP server exposing ask_master / list_bots / record_memory")
@@ -174,15 +179,33 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Workspace ({ws}): {ws_status}")
         return 0
 
-    if args.command == "daemon" and args.daemon_cmd == "render":
-        plist = render_launchd_plist(
-            label=args.label,
-            python_bin=sys.executable,
-            workspace=ws.expanduser().resolve(),
-            keep_awake=not args.no_keep_awake,
-        )
-        print(plist)
-        return 0
+    if args.command == "daemon":
+        if args.daemon_cmd == "render":
+            plist = render_launchd_plist(
+                label=args.label,
+                python_bin=sys.executable,
+                workspace=ws.expanduser().resolve(),
+                keep_awake=not args.no_keep_awake,
+            )
+            print(plist)
+            return 0
+        if args.daemon_cmd == "install":
+            repo_dir = Path(__file__).resolve().parent.parent
+            lines = install_launchd(
+                repo_dir=repo_dir,
+                workspace=ws.expanduser().resolve(),
+                python_bin=sys.executable,
+                with_ui=not args.no_ui,
+                ui_port=args.ui_port,
+                keep_awake=not args.no_keep_awake,
+            )
+            for line in lines:
+                print(line)
+            return 0
+        if args.daemon_cmd == "uninstall":
+            for line in uninstall_launchd():
+                print(line)
+            return 0
 
     if args.command == "bot":
         if args.bot_cmd == "list":
@@ -335,7 +358,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 dry_run=args.dry_run,
             )
             engine = HubEngine(cfg, plat, dry_run=args.dry_run)
-            plat.start(engine.handle_event, once=args.once)
+            plat.start(engine.dispatch_event, once=args.once)
             return 0
         # Auto-merge explicit watch_chats + all bots' bound_chats so adding a project bot auto-watches its group
         merged_chats = list(dict.fromkeys(
@@ -355,7 +378,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         engine = HubEngine(cfg, plat, dry_run=args.dry_run, auto_diagnose_group=True)
         plat.start(
-            engine.handle_event,
+            engine.dispatch_event,
             once=args.once,
             on_bot_chats=engine.sync_discovered_bot_chats,
             on_tick=engine.maybe_sync_codex,

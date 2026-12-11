@@ -49,6 +49,12 @@ class CodexAdapter(AgentAdapter):
     def build_command(self, opts: AgentRunOptions, output_file: Optional[Path] = None) -> List[str]:
         binary = shutil.which("codex") or "codex"
         cmd = [binary, "exec", "--skip-git-repo-check"]
+        if opts.access == "write":
+            cmd.extend(["-s", "workspace-write"])
+            if opts.network:
+                cmd.extend(["-c", "sandbox_workspace_write.network_access=true"])
+        else:
+            cmd.extend(["-s", "read-only"])
         if opts.ephemeral:
             cmd.append("--ephemeral")
         if output_file is not None:

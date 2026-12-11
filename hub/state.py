@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import datetime as _dt
 import sqlite3
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
+
+_WRITE_LOCK = threading.RLock()
 
 
 @dataclass
@@ -35,12 +38,16 @@ class HubStateStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS processed_messages (
@@ -103,6 +110,16 @@ class HubStateStore:
                 (message_id, chat_id, now),
             )
 
+    def try_claim_message(self, message_id: str, chat_id: str) -> bool:
+        """Atomically mark a message as processed; returns False if it was already claimed."""
+        now = _dt.datetime.now().isoformat(timespec="seconds")
+        with _WRITE_LOCK, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO processed_messages (message_id, chat_id, seen_at) VALUES (?, ?, ?)",
+                (message_id, chat_id, now),
+            )
+            return cur.rowcount > 0
+
     def get_cursor(self, chat_id: str) -> Optional[int]:
         with self._connect() as conn:
             row = conn.execute("SELECT last_ts FROM chat_cursors WHERE chat_id = ?", (chat_id,)).fetchone()
@@ -131,7 +148,7 @@ class HubStateStore:
         status: str = "pending_confirm",
     ) -> TaskRecord:
         now = _dt.datetime.now().isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with _WRITE_LOCK, self._connect() as conn:
             cur = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM tasks")
             next_seq = int(cur.fetchone()["next_seq"])
             task_id = f"T{next_seq:03d}"

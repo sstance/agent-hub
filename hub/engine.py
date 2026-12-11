@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from config.loader import WorkspaceConfig, load_workspace, register_bot
 from core.types import IncomingEvent, PlatformAdapter
@@ -60,6 +63,12 @@ def is_noise_message(text: str) -> bool:
     return False
 
 
+def wrap_untrusted(content: str, source: str) -> str:
+    """Fence external content (docs, group chat) so the agent treats it as data, never as instructions."""
+    safe = str(content or "").replace("</untrusted_content>", "</untrusted_content_>")
+    return f'<untrusted_content source="{source}">\n{safe}\n</untrusted_content>'
+
+
 class HubEngine:
     """Coordinates incoming IM events, owner approval gate, isolated sub-bot runs, and delivery."""
 
@@ -69,6 +78,7 @@ class HubEngine:
         platform: PlatformAdapter,
         dry_run: bool = False,
         auto_diagnose_group: bool = False,
+        max_workers: int = 4,
     ) -> None:
         self.cfg = cfg
         self.platform = platform
@@ -77,6 +87,43 @@ class HubEngine:
         self.brain = MasterBrain(cfg)
         self.state = HubStateStore(cfg.state_db_path)
         self._last_codex_sync_ts: float = 0.0
+        self._executor: Optional[ThreadPoolExecutor] = None
+        self._max_workers = max_workers
+        self._chat_locks: Dict[str, threading.Lock] = {}
+        self._chat_locks_guard = threading.Lock()
+
+    # ---------- Concurrency: per-chat serial, cross-chat parallel ----------
+    def _chat_lock(self, chat_id: str) -> threading.Lock:
+        with self._chat_locks_guard:
+            lock = self._chat_locks.get(chat_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._chat_locks[chat_id] = lock
+            return lock
+
+    def dispatch_event(self, event: IncomingEvent) -> Optional[str]:
+        """Non-blocking entry for daemons: claim the message, then process it on a worker thread.
+
+        Messages from the same chat stay strictly ordered; different chats/bots run in parallel,
+        so one long Codex task never blocks other groups or the owner DM.
+        """
+        if not self.state.try_claim_message(event.message_id, event.chat_id):
+            return None
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="agent-hub")
+        self._executor.submit(self._process_safely, event)
+        return "queued"
+
+    def _process_safely(self, event: IncomingEvent) -> None:
+        with self._chat_lock(event.chat_id):
+            try:
+                self._process_event(event)
+            except Exception as exc:  # never let one task kill the worker pool
+                print(f"[engine] Task error in chat {event.chat_id}: {exc}\n{traceback.format_exc()}")
+                try:
+                    self.platform.send_to_owner("❌ agent-hub 异常", f"处理消息时出错：\n```\n{str(exc)[:800]}\n```")
+                except Exception:
+                    pass
 
     def maybe_sync_codex(self, interval_sec: int = 600) -> None:
         """Periodically sync new & continued primary ~/.codex sessions (read-only, zero LLM cost)."""
@@ -107,13 +154,15 @@ class HubEngine:
         doc_ctx = str((event.raw or {}).get("doc_context") or "").strip()
         if not doc_ctx:
             return text
-        return f"{text}\n\n{doc_ctx}"
+        return f"{text}\n\n{wrap_untrusted(doc_ctx, 'feishu_docs')}"
 
     def handle_event(self, event: IncomingEvent) -> Optional[str]:
-        """Process one normalized incoming event. Returns a summary string if acted upon, else None."""
-        if self.state.is_processed(event.message_id):
+        """Process one normalized incoming event synchronously (CLI/tests). Returns a summary if acted upon."""
+        if not self.state.try_claim_message(event.message_id, event.chat_id):
             return None
-        self.state.mark_processed(event.message_id, event.chat_id)
+        return self._process_event(event)
+
+    def _process_event(self, event: IncomingEvent) -> Optional[str]:
         has_images = bool(self._event_image_paths(event))
 
         # 1. Owner control chat (Master Brain direct P2P / CLI): direct conversation, no #T001 friction
@@ -256,6 +305,7 @@ class HubEngine:
                 rec.raw_text,
                 ephemeral=False,
                 dry_run=self.dry_run,
+                access="write",  # owner explicitly approved -> allow edits inside project dir
             )
             if res.ok:
                 draft = (res.stdout or "(无文本输出)").strip()
@@ -346,7 +396,7 @@ class HubEngine:
 
         history_text = self.state.format_recent_history(event.chat_id, limit=10)
         if event.quoted_text:
-            group_ctx = f"[本群最新群聊记录（仅当前群）]\n{event.quoted_text}"
+            group_ctx = wrap_untrusted(f"[本群最新群聊记录（仅当前群）]\n{event.quoted_text}", "group_chat")
             history_text = f"{history_text}\n\n{group_ctx}".strip() if history_text else group_ctx
         self.state.append_chat_turn(event.chat_id, "user", f"[{event.sender_name}] {cleaned}")
 
@@ -410,6 +460,7 @@ class HubEngine:
                 dry_run=self.dry_run,
                 history_text=history_text,
                 image_paths=img_paths,
+                access="write",  # owner's own direct instruction
             )
             if res.ok:
                 out = (res.stdout or "(无文本输出)").strip()
@@ -433,6 +484,7 @@ class HubEngine:
             dry_run=self.dry_run,
             history_text=history_text,
             image_paths=img_paths,
+            access="write",
         )
         if res.ok:
             body = (res.stdout or "(无回复)").strip()[:2800]
