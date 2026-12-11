@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from channels.feishu_docs import extract_feishu_doc_urls, fetch_feishu_docs_context
 from core.registry import register_platform
 from core.types import IncomingEvent, PlatformAdapter
 
@@ -74,10 +75,18 @@ def extract_feishu_text(msg: dict) -> str:
         if title:
             parts.append(str(title))
         for para in parsed.get("content", []) or []:
-            line = "".join(
-                str(el.get("text", "")) if el.get("tag") in {"text", "a", "at"} else ""
-                for el in (para or [])
-            ).strip()
+            seg_parts: List[str] = []
+            for el in (para or []):
+                if not isinstance(el, dict):
+                    continue
+                tag = el.get("tag")
+                if tag == "a":
+                    t = str(el.get("text", "")).strip()
+                    href = str(el.get("href", "")).strip()
+                    seg_parts.append(f"{t} ({href})" if (t and href and href not in t) else (href or t))
+                elif tag in {"text", "at"}:
+                    seg_parts.append(str(el.get("text", "")))
+            line = "".join(seg_parts).strip()
             if line:
                 parts.append(line)
         return "\n".join(parts).strip()
@@ -158,6 +167,10 @@ def coalesce_burst_events(events: List[IncomingEvent], window_sec: int = 15) -> 
                 for att in ev.attachments:
                     if att not in prev.attachments:
                         prev.attachments.append(att)
+                if ev.raw.get("doc_context"):
+                    prev_doc = str(prev.raw.get("doc_context", "")).strip()
+                    ev_doc = str(ev.raw.get("doc_context", "")).strip()
+                    prev.raw["doc_context"] = f"{prev_doc}\n\n{ev_doc}".strip() if prev_doc else ev_doc
                 prev.raw["create_time_sec"] = max(ts, prev_ts)
                 continue
         merged.append(ev)
@@ -314,8 +327,10 @@ class FeishuUserPlatform(PlatformAdapter):
                 recent_lines.append(f"[{t_str}] {s_name}: {body_preview}")
         recent_context = "\n".join(recent_lines)
 
-        # Track recent image messages per sender in this chat so "send image then @bot" works seamlessly
+        # Track recent image messages & Feishu doc links per sender in this chat
+        # so "send screenshot / doc link then @bot" works seamlessly.
         recent_sender_images: Dict[str, List[Tuple[int, str, str]]] = {}
+        recent_sender_docs: Dict[str, List[Tuple[int, str]]] = {}
 
         for msg in items:
             if msg.get("deleted") is True:
@@ -337,6 +352,14 @@ class FeishuUserPlatform(PlatformAdapter):
                     bucket.append((ts_sec, mid, k))
 
             text = extract_feishu_text(msg)
+            msg_doc_urls = extract_feishu_doc_urls(text)
+            if not msg_doc_urls:
+                raw_c = (msg.get("body") or {}).get("content") or msg.get("content") or ""
+                msg_doc_urls = extract_feishu_doc_urls(str(raw_c))
+            if msg_doc_urls:
+                dbucket = recent_sender_docs.setdefault(sender_key, [])
+                for u in msg_doc_urls:
+                    dbucket.append((ts_sec, u))
             mentions = msg.get("mentions") or []
             # In open bot groups, ANY member mentioning @bot_name can operate the bot directly
             if chat_type == "open_group":
@@ -373,6 +396,25 @@ class FeishuUserPlatform(PlatformAdapter):
                     if p_str not in downloaded_paths:
                         downloaded_paths.append(p_str)
 
+            # Collect Feishu doc URLs from this message, or from the same sender's recent message within 120s
+            doc_urls: List[str] = list(msg_doc_urls)
+            if not doc_urls and sender_key in recent_sender_docs:
+                for doc_ts, doc_url in reversed(recent_sender_docs[sender_key]):
+                    if ts_sec == 0 or doc_ts == 0 or abs(ts_sec - doc_ts) <= 120:
+                        if doc_url not in doc_urls:
+                            doc_urls.append(doc_url)
+                    if len(doc_urls) >= 3:
+                        break
+                doc_urls.reverse()
+
+            doc_context = ""
+            if doc_urls:
+                doc_context = fetch_feishu_docs_context(
+                    doc_urls,
+                    identity=self.identity,
+                    dry_run=self.dry_run,
+                )
+
             sender = sender_obj.get("name") or sender_obj.get("id") or "unknown"
             thread_id = msg.get("thread_id") or msg.get("root_id") or None
             events.append(
@@ -386,7 +428,12 @@ class FeishuUserPlatform(PlatformAdapter):
                     thread_id=str(thread_id) if thread_id else None,
                     quoted_text=recent_context or None,
                     attachments=downloaded_paths,
-                    raw={"create_time_sec": ts_sec, "msg_type": msg.get("msg_type", "text")},
+                    raw={
+                        "create_time_sec": ts_sec,
+                        "msg_type": msg.get("msg_type", "text"),
+                        "doc_urls": doc_urls,
+                        "doc_context": doc_context,
+                    },
                 )
             )
         return coalesce_burst_events(events)

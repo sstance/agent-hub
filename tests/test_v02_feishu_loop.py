@@ -327,6 +327,53 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertIn("-i", cmd)
         self.assertIn(norm[0].attachments[0], cmd)
 
+    def test_feishu_doc_link_extraction_and_forwarding(self) -> None:
+        from channels.feishu_docs import extract_feishu_doc_urls
+
+        post_msg = {
+            "msg_type": "post",
+            "content": json.dumps(
+                {
+                    "title": "新需求",
+                    "content": [
+                        [
+                            {"tag": "text", "text": "请看需求文档 "},
+                            {
+                                "tag": "a",
+                                "text": "Q4需求说明",
+                                "href": "https://demo.feishu.cn/docx/AbCdEf123456",
+                            },
+                        ]
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        }
+        txt = extract_feishu_text(post_msg)
+        self.assertIn("https://demo.feishu.cn/docx/AbCdEf123456", txt)
+        self.assertEqual(extract_feishu_doc_urls(txt), ["https://demo.feishu.cn/docx/AbCdEf123456"])
+
+        plat = FeishuUserPlatform(
+            owner_name="Alex",
+            bot_name="DemoBot",
+            open_chats=["oc_open"],
+            dry_run=True,
+        )
+        items = [
+            {
+                "message_id": "om_doc_1",
+                "msg_type": "text",
+                "create_time": "1700000200000",
+                "content": "@DemoBot 按这个文档做 https://demo.feishu.cn/docx/AbCdEf123456",
+                "mentions": [{"name": "DemoBot"}],
+                "sender": {"id": "ou_u1", "sender_type": "user", "name": "Bob"},
+            }
+        ]
+        norm = plat.normalize_messages("oc_open", "open_group", items)
+        self.assertEqual(len(norm), 1)
+        self.assertEqual(norm[0].raw["doc_urls"], ["https://demo.feishu.cn/docx/AbCdEf123456"])
+        self.assertIn("AbCdEf123456", norm[0].raw["doc_context"])
+
 
 if __name__ == "__main__":
     unittest.main()

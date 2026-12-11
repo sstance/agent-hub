@@ -83,6 +83,13 @@ class HubEngine:
                 paths.append(p)
         return paths
 
+    @staticmethod
+    def _with_doc_context(text: str, event: IncomingEvent) -> str:
+        doc_ctx = str((event.raw or {}).get("doc_context") or "").strip()
+        if not doc_ctx:
+            return text
+        return f"{text}\n\n{doc_ctx}"
+
     def handle_event(self, event: IncomingEvent) -> Optional[str]:
         """Process one normalized incoming event. Returns a summary string if acted upon, else None."""
         if self.state.is_processed(event.message_id):
@@ -151,7 +158,8 @@ class HubEngine:
             )
             self.state.update_task(rec.task_id, status="running")
             diag_prompt = (
-                f"业务群（{event.chat_id}）成员 {event.sender_name} @了负责人，内容如下：\n{event.text}\n\n"
+                f"业务群（{event.chat_id}）成员 {event.sender_name} @了负责人，内容如下：\n"
+                f"{self._with_doc_context(event.text, event)}\n\n"
                 "请你仅做【只读排查与分析】（不要直接修改生产代码、不要写线上表）：\n"
                 "1. 简明给出根因定位或当前状态；\n"
                 "2. 若需改代码，给出具体修改建议；\n"
@@ -332,10 +340,11 @@ class HubEngine:
             reply_to=event.message_id,
         )
 
+        task_payload = self._with_doc_context(cleaned, event)
         if spec:
             res = self.brain.run_bot_task(
                 spec.id,
-                cleaned,
+                task_payload,
                 ephemeral=True,
                 dry_run=self.dry_run,
                 history_text=history_text,
@@ -344,7 +353,7 @@ class HubEngine:
             title_ok = f"agent-hub · {spec.name}"
         else:
             res = self.brain.run_master_chat(
-                cleaned,
+                task_payload,
                 dry_run=self.dry_run,
                 history_text=history_text,
                 image_paths=img_paths,
@@ -368,6 +377,7 @@ class HubEngine:
         history_text = self.state.format_recent_history(event.chat_id, limit=10)
         self.state.append_chat_turn(event.chat_id, "user", event.text)
 
+        owner_payload = self._with_doc_context(event.text, event)
         spec, confidence, reason = self.brain.route_event(event)
         if spec:
             status_mid = self._send_status_card(
@@ -376,7 +386,7 @@ class HubEngine:
             )
             res = self.brain.run_bot_task(
                 spec.id,
-                event.text,
+                owner_payload,
                 ephemeral=True,
                 dry_run=self.dry_run,
                 history_text=history_text,
@@ -400,7 +410,7 @@ class HubEngine:
             f"已收到你的消息{img_hint}，正在结合上下文调用隔离主脑模型处理，请稍候…",
         )
         res = self.brain.run_master_chat(
-            event.text,
+            owner_payload,
             dry_run=self.dry_run,
             history_text=history_text,
             image_paths=img_paths,
