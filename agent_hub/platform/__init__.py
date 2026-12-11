@@ -1,0 +1,3 @@
+"""Built-in IM platform adapters (auto-register on import)."""
+
+from . import cli_repl, feishu_user  # noqa: F401

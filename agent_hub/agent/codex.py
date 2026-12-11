@@ -1,0 +1,88 @@
+"""Codex CLI adapter with automatic isolated CODEX_HOME (zero main-Codex clutter)."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import List
+
+from agent_hub.core.registry import register_agent
+from agent_hub.core.types import AgentAdapter, AgentRunOptions, AgentRunResult
+
+
+class CodexAdapter(AgentAdapter):
+    name = "codex"
+
+    def __init__(self, primary_home: Path | None = None) -> None:
+        self.primary_home = (primary_home or (Path.home() / ".codex")).expanduser()
+
+    def prepare_isolated_home(self, isolated_home: Path) -> Path:
+        """Create an isolated CODEX_HOME that symlinks auth & skills but isolates sessions/state."""
+        isolated_home = isolated_home.expanduser().resolve()
+        isolated_home.mkdir(parents=True, exist_ok=True)
+
+        # Symlink only login credentials & skills (NEVER symlink sessions/ or state_*.sqlite)
+        for shared_item in ("auth.json", "skills"):
+            src = self.primary_home / shared_item
+            dst = isolated_home / shared_item
+            if src.exists() and not dst.exists() and not dst.is_symlink():
+                try:
+                    os.symlink(src, dst)
+                except OSError:
+                    if src.is_file():
+                        shutil.copy2(src, dst)
+
+        # Keep a minimal clean config.toml if absent
+        cfg = isolated_home / "config.toml"
+        if not cfg.exists():
+            cfg.write_text("# Isolated CODEX_HOME managed by agent-hub\n", encoding="utf-8")
+
+        return isolated_home
+
+    def build_command(self, opts: AgentRunOptions) -> List[str]:
+        binary = shutil.which("codex") or "codex"
+        cmd = [binary, "exec", "--skip-git-repo-check"]
+        if opts.ephemeral:
+            cmd.append("--ephemeral")
+        cmd.append(opts.prompt)
+        return cmd
+
+    def run(self, opts: AgentRunOptions) -> AgentRunResult:
+        iso_home = self.prepare_isolated_home(opts.isolated_home)
+        cmd = self.build_command(opts)
+        if opts.dry_run:
+            return AgentRunResult(
+                ok=True,
+                exit_code=0,
+                stdout=f"[dry-run] CODEX_HOME={iso_home} cwd={opts.cwd}",
+                stderr="",
+                command=cmd,
+                isolated_home=iso_home,
+            )
+
+        env = os.environ.copy()
+        env["CODEX_HOME"] = str(iso_home)
+        env.update(opts.extra_env)
+
+        proc = subprocess.run(
+            cmd,
+            cwd=str(opts.cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=opts.timeout_sec,
+            check=False,
+        )
+        return AgentRunResult(
+            ok=proc.returncode == 0,
+            exit_code=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            command=cmd,
+            isolated_home=iso_home,
+        )
+
+
+register_agent("codex", CodexAdapter)

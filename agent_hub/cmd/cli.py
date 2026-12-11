@@ -1,0 +1,160 @@
+"""Unified CLI entrypoint for agent-hub."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+# Trigger auto-registration of built-in adapters
+import agent_hub.agent  # noqa: F401
+import agent_hub.platform  # noqa: F401
+
+from agent_hub.config.loader import DEFAULT_WORKSPACE_DIR, init_workspace, load_workspace, register_bot
+from agent_hub.core.registry import list_agents, list_platforms
+from agent_hub.hub.master import MasterBrain
+from agent_hub.memory.store import MemoryStore
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="agent-hub",
+        description="Hub-and-Spoke multi-project Bot orchestrator with isolated memories & zero-clutter Codex isolation.",
+    )
+    p.add_argument(
+        "--workspace",
+        type=Path,
+        default=DEFAULT_WORKSPACE_DIR,
+        help=f"Private workspace directory (default: {DEFAULT_WORKSPACE_DIR})",
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # init
+    p_init = sub.add_parser("init", help="Initialize a private agent-hub workspace")
+    p_init.add_argument("--no-demo", action="store_true", help="Skip creating starter demo bot")
+
+    # bot
+    p_bot = sub.add_parser("bot", help="Manage isolated project bots")
+    bot_sub = p_bot.add_subparsers(dest="bot_cmd", required=True)
+    bot_sub.add_parser("list", help="List registered project bots")
+    p_badd = bot_sub.add_parser("add", help="Register a new isolated project bot")
+    p_badd.add_argument("bot_id", help="Short bot ID (e.g. analytics, billing)")
+    p_badd.add_argument("--name", required=True, help="Human-readable project name")
+    p_badd.add_argument("--dir", required=True, type=Path, help="Project repository directory")
+    p_badd.add_argument("--harness", default="codex", help="Agent harness (default: codex)")
+    p_badd.add_argument("--keywords", default="", help="Comma-separated routing keywords")
+    p_badd.add_argument("--chats", default="", help="Comma-separated bound Feishu chat IDs")
+    p_badd.add_argument("--verify-cmd", default="", help="Verification/dry-run command")
+    p_badd.add_argument("--desc", default="", help="Project scope summary")
+
+    # memory
+    p_mem = sub.add_parser("memory", help="Manage isolated bot memories and master index")
+    mem_sub = p_mem.add_subparsers(dest="mem_cmd", required=True)
+    p_madd = mem_sub.add_parser("add", help="Append a learning to a specific bot's MEMORY.md")
+    p_madd.add_argument("bot_id")
+    p_madd.add_argument("note")
+    p_madd.add_argument("--section", default="Domain Rules & Pitfalls")
+    p_madd.add_argument("--commit", action="store_true", help="Auto git commit if workspace is a git repo")
+    mem_sub.add_parser("rebuild-index", help="Rebuild master/INDEX.md from all bots/*/MEMORY.md")
+
+    # ask-master
+    p_ask = sub.add_parser("ask-master", help="Sub-bot Pull-on-Demand query to Master Brain")
+    p_ask.add_argument("--from", dest="from_bot", required=True, help="Requesting sub-bot ID")
+    p_ask.add_argument("--query", required=True, help="Focused question for Master Brain")
+    p_ask.add_argument("--max-chars", type=int, default=800)
+    p_ask.add_argument("--json", action="store_true", dest="as_json")
+
+    # run
+    p_run = sub.add_parser("run", help="Run a task inside a project bot's isolated harness home")
+    p_run.add_argument("bot_id", help="Target project bot ID")
+    p_run.add_argument("task", help="Task description")
+    p_run.add_argument("--ephemeral", action="store_true", help="Run without saving session history")
+    p_run.add_argument("--dry-run", action="store_true", help="Print isolated execution plan without invoking CLI")
+
+    # doctor
+    sub.add_parser("doctor", help="Inspect installed CLI harnesses, platforms, and workspace status")
+
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    ws: Path = args.workspace
+
+    if args.command == "init":
+        cfg = init_workspace(ws, with_demo=not args.no_demo)
+        MemoryStore(cfg).rebuild_master_index()
+        print(f"Initialized agent-hub workspace at: {cfg.root}")
+        print(f"Registered bots: {', '.join(cfg.bots.keys()) or '(none)'}")
+        return 0
+
+    if args.command == "doctor":
+        print("Registered agent adapters:", ", ".join(list_agents()))
+        print("Registered platform adapters:", ", ".join(list_platforms()))
+        for binary in ("codex", "agy", "claude", "lark-cli"):
+            print(f"  {binary}: {shutil.which(binary) or 'not found'}")
+        print(f"Workspace ({ws}): {'initialized' if (ws / 'projects.json').exists() else 'not initialized'}")
+        return 0
+
+    if args.command == "bot":
+        if args.bot_cmd == "list":
+            cfg = load_workspace(ws)
+            for b in cfg.bots.values():
+                print(f"- {b.id} ({b.name}) | harness={b.harness} | dir={b.project_dir}")
+            return 0
+        if args.bot_cmd == "add":
+            kws = [k.strip() for k in args.keywords.split(",") if k.strip()]
+            chats = [c.strip() for c in args.chats.split(",") if c.strip()]
+            spec = register_bot(
+                root=ws,
+                bot_id=args.bot_id,
+                name=args.name,
+                project_dir=args.dir,
+                harness=args.harness,
+                keywords=kws,
+                bound_chats=chats,
+                verify_cmd=args.verify_cmd,
+                description=args.desc,
+            )
+            MemoryStore(load_workspace(ws)).rebuild_master_index()
+            print(f"Added bot '{spec.id}' -> {spec.project_dir} (harness={spec.harness})")
+            return 0
+
+    cfg = load_workspace(ws)
+    brain = MasterBrain(cfg)
+
+    if args.command == "memory":
+        if args.mem_cmd == "add":
+            p = brain.memory.append_bot_memory(args.bot_id, args.note, section=args.section, auto_git_commit=args.commit)
+            print(f"Updated {p} and rebuilt {cfg.master_index_path}")
+            return 0
+        if args.mem_cmd == "rebuild-index":
+            idx = brain.memory.rebuild_master_index()
+            print(f"Rebuilt {idx}")
+            return 0
+
+    if args.command == "ask-master":
+        ans = brain.ask_master(args.from_bot, args.query, max_chars=args.max_chars)
+        if args.as_json:
+            print(json.dumps(ans.__dict__, ensure_ascii=False, indent=2))
+        else:
+            print(ans.answer)
+        return 0
+
+    if args.command == "run":
+        res = brain.run_bot_task(args.bot_id, args.task, ephemeral=args.ephemeral, dry_run=args.dry_run)
+        if res.stdout:
+            print(res.stdout)
+        if res.stderr:
+            print(res.stderr, file=sys.stderr)
+        return res.exit_code
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

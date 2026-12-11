@@ -1,0 +1,69 @@
+# agent-hub
+
+> **Hub-and-Spoke multi-project Bot orchestrator** — Run all your projects from your phone (Feishu/Lark) with **1 Master Brain + N isolated Project Bots**, **Pull-on-Demand `ask-master` context pruning**, **two-tier Markdown memory**, **Script-First morning scheduling**, and **zero clutter in your primary Codex sidebar**.
+
+---
+
+## Why `agent-hub`?
+
+Most IM-to-Coding-Agent bridges map `1 chat = 1 folder` or spam new conversations into your primary `~/.codex` sidebar. Once you juggle 10+ projects, 20+ group chats, and daily colleague DMs, context bleeds across projects and your agent history becomes unusable.
+
+`agent-hub` solves this with four core principles:
+
+1. **Hub-and-Spoke Least-Privilege Isolation**: Each project has its own isolated bot (`bots/<id>/`) that only sees its own repository and `MEMORY.md`.
+2. **Pull-on-Demand `ask-master`**: When a project bot needs a cross-project reusable capability or historical pitfall, it calls `agent-hub ask-master --from <id> --query "..."`. Master Brain searches global `CATALOG.md` + all sub-bot memories and returns **only the pruned snippet (≤800 chars)** needed.
+3. **Zero Main-Codex Clutter (`CODEX_HOME` Isolation)**: Every bot runs in its own isolated `CODEX_HOME` (symlinking only `auth.json` & `skills`, never touching your primary `~/.codex` sessions) and supports `--ephemeral` for read-only/one-shot runs.
+4. **Script-First Morning Scheduler**: Recurring morning jobs run deterministic scripts first (zero tokens, per-day SQLite idempotency) and only invoke the isolated bot on failure, rolling up one concise morning digest.
+
+---
+
+## Directory Layout (inspired by `cc-connect`)
+
+```text
+agent_hub/
+├── cmd/          # Unified CLI entrypoint (`init`, `bot`, `memory`, `ask-master`, `run`, `doctor`)
+├── config/       # Workspace initializer & `projects.json` loader
+├── core/         # Abstract interfaces & plugin registries (ZERO reverse imports)
+├── hub/          # Master Brain routing, `ask-master` pruning, per-project locks
+├── memory/       # Two-tier Markdown memory (`bots/*/MEMORY.md` -> auto-derived `master/INDEX.md`)
+├── scheduler/    # Script-First morning scheduler, per-day idempotency, morning digest
+├── agent/        # Harness adapters (`codex` with isolated CODEX_HOME, `antigravity`)
+├── platform/     # IM adapters (`feishu-user` via lark-cli, `cli` local REPL)
+└── daemon/       # macOS `launchd` keep-awake plist generator
+```
+
+---
+
+## Quick Start (Python 3.9+, zero external dependencies)
+
+```bash
+# 1. Check installed harnesses (codex / agy / lark-cli)
+python3 -m agent_hub.cmd.cli doctor
+
+# 2. Initialize your private workspace (separated from this OSS repo)
+python3 -m agent_hub.cmd.cli init --workspace ~/.agent-hub
+
+# 3. Register an isolated project bot
+python3 -m agent_hub.cmd.cli bot add analytics \
+  --name "Analytics Pipeline" \
+  --dir ~/projects/analytics \
+  --harness codex \
+  --keywords "analytics,report,metrics"
+
+# 4. Record a project-specific memory (auto-updates master/INDEX.md)
+python3 -m agent_hub.cmd.cli memory add analytics "Daily metrics always use T-1 UTC+8 cutoff"
+
+# 5. Test Pull-on-Demand `ask-master` from a sub-bot
+python3 -m agent_hub.cmd.cli ask-master --from analytics --query "feishu verify"
+
+# 6. Dry-run an isolated Codex execution (zero impact on ~/.codex)
+python3 -m agent_hub.cmd.cli run analytics "Check today's report pipeline" --ephemeral --dry-run
+```
+
+---
+
+## Roadmap
+
+- **v0.1 (Done)**: Core Hub-and-Spoke engine, two-tier Markdown memory, `ask-master` pruning, isolated `CODEX_HOME` adapter, Script-First idempotent scheduler, CLI & tests.
+- **v0.2**: Continuous `feishu-user` (`lark-cli`) & `feishu-bot` (WebSocket) polling/event loop + mobile approval cards + thread-based DM splitting.
+- **v0.3**: Native MCP server exposing `ask-master`, Claude Code adapter (`CLAUDE_CONFIG_DIR` isolation), and morning digest push.
