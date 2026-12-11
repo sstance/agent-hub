@@ -179,6 +179,27 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertIn("晚班通报", norm2[0].text)
         self.assertGreater(norm2[0].raw["create_time_sec"], 0)
 
+        # Verify bot/app cards in owner_chat_id are skipped to prevent self-loop
+        owner_items = [
+            {
+                "message_id": "om_bot_card",
+                "msg_type": "interactive",
+                "create_time": "2026-12-11 09:52",
+                "content": "<card title='soona'>日报已更新</card>",
+                "sender": {"id": "cli_xxx", "sender_type": "app", "name": "开发应用"},
+            },
+            {
+                "message_id": "om_owner_cmd",
+                "msg_type": "text",
+                "create_time": "2026-12-11 09:53",
+                "content": "状态",
+                "sender": {"id": "ou_owner", "sender_type": "user", "name": "Alex"},
+            },
+        ]
+        norm_owner = plat.normalize_messages("oc_owner_dm", "p2p", owner_items)
+        self.assertEqual(len(norm_owner), 1)
+        self.assertEqual(norm_owner[0].message_id, "om_owner_cmd")
+
         # Verify +messages-reply is used for replies (never nonexistent --reply-to)
         reply_cmd = plat._build_send_cmd("oc_alpha", "done", reply_to="om_real_post")
         self.assertIn("+messages-reply", reply_cmd)

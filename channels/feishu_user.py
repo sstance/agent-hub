@@ -176,6 +176,10 @@ class FeishuUserPlatform(PlatformAdapter):
             mid = str(msg.get("message_id", "")).strip()
             if not mid:
                 continue
+            sender_obj = msg.get("sender") or {}
+            # In owner control chat, skip bot/app-sent notifications to prevent self-trigger loops
+            if chat_id == self.owner_chat_id and sender_obj.get("sender_type") == "app":
+                continue
             text = extract_feishu_text(msg)
             mentions = msg.get("mentions") or []
             # In group chats, require mentioning owner_name if configured (skip irrelevant chatter)
