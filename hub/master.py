@@ -104,18 +104,29 @@ class MasterBrain:
         soul_block = f"\n--- HARD RULES (SOUL.md) ---\n{soul_text}\n" if soul_text else ""
         history_block = f"\n--- RECENT CONVERSATION ---\n{history_text}\n" if history_text else ""
 
+        # Auto-consult Master Brain (FTS5 over CATALOG + master/MEMORY + codex-history-archive + sibling bots)
+        # and hand ONLY the pruned <=800-char relevant snippet to this isolated sub-bot.
+        master_hint_block = ""
+        ans = self.ask_master(from_bot=spec.id, query=task_text, max_chars=800)
+        if ans.sources:
+            src_str = ", ".join(ans.sources[:4])
+            master_hint_block = (
+                f"\n--- MASTER BRAIN HINT (auto-recalled <=800 chars; sources: {src_str}) ---\n"
+                f"{ans.answer}\n"
+            )
+
         return (
             f"You are the isolated project bot `{spec.id}` ({spec.name}).\n"
             f"Project directory: {spec.project_dir}\n"
             "Rules:\n"
             "1. Only inspect and edit files inside this project directory.\n"
             "2. Your `MEMORY.md` is the model-agnostic handoff truth so any agent (Codex/Claude/Gemini) can take over cleanly.\n"
-            "3. For cross-project capabilities or deeper historical recall, use MCP `ask_master` / `search_memory` "
-            f"or run: `agent-hub ask-master --workspace \"{self.cfg.root}\" --from {spec.id} --query \"<question>\"`.\n"
+            "3. If your own memory lacks historical context, consult the `MASTER BRAIN HINT` below (already auto-queried and pruned for you).\n"
             "4. Reuse existing scripts/logic first; never scaffold a redundant project from scratch.\n"
             f"{soul_block}\n"
             f"--- BOT PROFILE ---\n{bot_doc_text}\n\n"
             f"--- PROJECT MEMORY (<=200 lines, O(1) handoff truth) ---\n{bot_mem}\n"
+            f"{master_hint_block}"
             f"{history_block}\n"
             f"--- CURRENT TASK ---\n{task_text}\n"
         )
