@@ -25,6 +25,7 @@ from hub.state import HubStateStore
 from mcp.server import MasterMcpServer
 from memory.store import MemoryStore
 from scheduler.runner import MorningScheduler
+from web.server import serve_workbench
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_srun.add_argument("--force", action="store_true", help="Ignore per-day idempotency and re-run")
     p_srun.add_argument("--notify", action="store_true", help="Push morning digest card to owner on Feishu")
     p_srun.add_argument("--dry-run", action="store_true", help="Dry-run failure diagnostics and Feishu push")
+
+    # ui (Personal Assistant Desktop Workbench)
+    p_ui = sub.add_parser("ui", help="Launch the local Personal Assistant Desktop Workbench (web UI)")
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_ui.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    p_ui.add_argument("--dry-run", action="store_true", help="Dry-run model & Feishu calls")
 
     # doctor
     sub.add_parser("doctor", help="Inspect installed CLI harnesses, platforms, and workspace status")
@@ -260,6 +267,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             engine = HubEngine(cfg, plat, dry_run=args.dry_run)
             print(engine.approve_task(args.task_id))
             return 0
+
+    if args.command == "ui":
+        serve_workbench(ws, host=args.host, port=args.port, dry_run=args.dry_run)
+        return 0
 
     if args.command == "mcp" and args.mcp_cmd == "serve":
         MasterMcpServer(cfg).serve_stdio()

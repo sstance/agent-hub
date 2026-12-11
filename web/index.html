@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Agent Hub · Personal AI Assistant</title>
+<style>
+  :root {
+    --bg: #0c0d10;
+    --panel: #13151a;
+    --panel-2: #191c23;
+    --border: #252934;
+    --text: #eceff4;
+    --muted: #8b93a6;
+    --accent: #5b8cff;
+    --accent-soft: rgba(91, 140, 255, 0.14);
+    --green: #34d399;
+    --orange: #f59e0b;
+    --red: #f87171;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 260px 1fr 340px;
+  }
+  /* Left Sidebar */
+  .sidebar {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  .brand {
+    padding: 18px 16px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand-title { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .btn-icon {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+  }
+  .btn-icon:hover { border-color: var(--accent); color: #fff; }
+  .section-label {
+    font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em;
+    padding: 14px 16px 6px;
+  }
+  .bot-list { flex: 1; overflow-y: auto; padding: 0 10px 12px; }
+  .bot-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 10px; border-radius: 10px; cursor: pointer; margin-bottom: 4px;
+    border: 1px solid transparent; transition: background 0.15s;
+  }
+  .bot-item:hover { background: var(--panel-2); }
+  .bot-item.active { background: var(--accent-soft); border-color: rgba(91, 140, 255, 0.35); }
+  .bot-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .bot-name { font-size: 13.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bot-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill {
+    font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); flex-shrink: 0;
+  }
+  .pill.badge { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.45); color: var(--orange); font-weight: 600; }
+  .sidebar-footer {
+    border-top: 1px solid var(--border); padding: 12px 14px; font-size: 11.5px; color: var(--muted);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+
+  /* Center Workspace */
+  .main { display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+  .topbar {
+    height: 56px; border-bottom: 1px solid var(--border); padding: 0 20px;
+    display: flex; align-items: center; justify-content: space-between; background: var(--panel);
+  }
+  .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .topbar-title { font-size: 15px; font-weight: 600; }
+  .tabs { display: flex; gap: 6px; background: var(--bg); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+  .tab {
+    font-size: 12.5px; padding: 5px 12px; border-radius: 7px; border: none; background: transparent;
+    color: var(--muted); cursor: pointer; font-weight: 500;
+  }
+  .tab.active { background: var(--panel-2); color: var(--text); }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .select-harness {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+  }
+
+  .chat-scroll { flex: 1; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .msg { max-width: 82%; padding: 12px 15px; border-radius: 13px; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .msg.thinking { align-self: flex-start; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); color: #fcd34d; }
+  .msg-time { font-size: 10.5px; opacity: 0.6; margin-top: 6px; }
+  .empty-state {
+    margin: auto; text-align: center; color: var(--muted); max-width: 420px; line-height: 1.7; font-size: 13.5px;
+  }
+  .composer {
+    border-top: 1px solid var(--border); padding: 14px 20px; background: var(--panel);
+    display: flex; gap: 10px; align-items: flex-end;
+  }
+  .composer textarea {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 11px; padding: 10px 13px; font-size: 13.5px; font-family: inherit;
+    resize: none; min-height: 44px; max-height: 140px; outline: none;
+  }
+  .composer textarea:focus { border-color: var(--accent); }
+  .btn-primary {
+    background: var(--accent); color: #fff; border: none; border-radius: 10px;
+    padding: 10px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-ghost {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer;
+  }
+  .btn-ghost:hover { border-color: var(--accent); }
+  .btn-green { background: rgba(52, 211, 153, 0.16); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.4); border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; font-weight: 600; }
+  .btn-red { background: rgba(248, 113, 113, 0.14); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.35); border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; }
+
+  /* Inbox View */
+  .inbox-list { flex: 1; overflow-y: auto; padding: 18px 24px; display: none; flex-direction: column; gap: 12px; }
+  .task-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .task-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .task-body { font-size: 13px; color: var(--text); white-space: pre-wrap; background: var(--bg); padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); max-height: 220px; overflow-y: auto; }
+  .task-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .task-actions input {
+    flex: 1; min-width: 180px; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 12.5px;
+  }
+
+  /* Right Inspector */
+  .inspector {
+    background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  }
+  .insp-head {
+    height: 56px; border-bottom: 1px solid var(--border); padding: 0 16px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .insp-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+  .field-label { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .code-area {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; line-height: 1.5; resize: vertical; outline: none;
+  }
+  .code-area:focus { border-color: var(--accent); }
+  .search-box { display: flex; gap: 6px; }
+  .search-box input {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 10px; font-size: 12.5px; outline: none;
+  }
+  .hit-card {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    font-size: 11.5px; line-height: 1.5; white-space: pre-wrap;
+  }
+  .hit-src { color: var(--accent); font-weight: 600; margin-bottom: 4px; }
+
+  /* Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: none;
+    align-items: center; justify-content: center; z-index: 50;
+  }
+  .modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    width: 440px; max-width: 92vw; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal input, .modal select {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; background: #1e293b; color: #fff;
+    border: 1px solid var(--accent); padding: 10px 14px; border-radius: 10px; font-size: 12.5px;
+    display: none; z-index: 99;
+  }
+  @media (max-width: 980px) {
+    body { grid-template-columns: 210px 1fr; }
+    .inspector { display: none; }
+  }
+</style>
+</head>
+<body>
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title"><span class="dot"></span> Agent Hub</div>
+      <button class="btn-icon" onclick="openNewBotModal()">+ 新助理</button>
+    </div>
+    <div class="section-label">总控大脑</div>
+    <div class="bot-list" style="flex:0 0 auto; padding-bottom:0;">
+      <div class="bot-item active" id="nav-master" onclick="selectBot('master')">
+        <div class="bot-meta">
+          <div class="bot-name">Master Brain · 主脑</div>
+          <div class="bot-sub">统筹全局资产与跨项目协作</div>
+        </div>
+        <span class="pill" id="master-harness-pill">codex</span>
+      </div>
+    </div>
+    <div class="section-label">独立项目助理</div>
+    <div class="bot-list" id="bot-list"></div>
+    <div class="sidebar-footer">
+      <div id="feishu-status">飞书监听：加载中…</div>
+      <div id="workspace-path" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
+    </div>
+  </aside>
+
+  <!-- Center Workspace -->
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="topbar-title" id="active-title">Master Brain · 主脑</div>
+        <div class="tabs">
+          <button class="tab active" id="tab-chat" onclick="switchTab('chat')">实时对话</button>
+          <button class="tab" id="tab-inbox" onclick="switchTab('inbox')">待审批收件箱 <span id="inbox-badge"></span></button>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <select class="select-harness" id="harness-select" title="随时切换当前助理使用的底层 AI 模型" onchange="changeHarness()">
+          <option value="codex">Codex (GPT)</option>
+          <option value="claude">Claude Code</option>
+          <option value="antigravity">Antigravity (Gemini)</option>
+        </select>
+        <button class="btn-ghost" onclick="clearChat()">/new 新对话</button>
+      </div>
+    </header>
+
+    <section class="chat-scroll" id="chat-view"></section>
+    <section class="inbox-list" id="inbox-view"></section>
+
+    <footer class="composer" id="composer">
+      <textarea id="msg-input" rows="1" placeholder="直接吩咐你的私人助理… (Enter 发送，Shift+Enter 换行)"></textarea>
+      <button class="btn-primary" id="send-btn" onclick="sendMessage()">发送</button>
+    </footer>
+  </main>
+
+  <!-- Right Inspector -->
+  <aside class="inspector">
+    <div class="insp-head">
+      <strong style="font-size:13.5px;">交接记忆 & FTS5 召回</strong>
+      <div style="display:flex;gap:6px;">
+        <button class="btn-ghost" onclick="runUpkeep()">整理记忆</button>
+        <button class="btn-green" onclick="saveMemory()">保存</button>
+      </div>
+    </div>
+    <div class="insp-body">
+      <div>
+        <div class="field-label"><span>FTS5 全局记忆检索</span><span>0 Token 按需召回</span></div>
+        <div class="search-box">
+          <input id="fts-query" placeholder="输入关键词翻旧账…" onkeydown="if(event.key==='Enter')searchMemory()" />
+          <button class="btn-ghost" onclick="searchMemory()">搜</button>
+        </div>
+        <div id="fts-hits" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;"></div>
+      </div>
+      <div>
+        <div class="field-label"><span>SOUL.md（身份与硬红线）</span><span>全量注入</span></div>
+        <textarea id="soul-editor" class="code-area" rows="5" placeholder="写明这个助理绝对不能违反的边界规则…"></textarea>
+      </div>
+      <div>
+        <div class="field-label"><span>MEMORY.md（交接真相）</span><span id="mem-lines-badge">0 / 200 行</span></div>
+        <textarea id="memory-editor" class="code-area" rows="13" placeholder="换任何 AI 模型接手，一看这里就全懂…"></textarea>
+      </div>
+      <div id="topics-box" style="font-size:11.5px;color:var(--muted);"></div>
+    </div>
+  </aside>
+
+  <!-- New Bot Modal -->
+  <div class="modal-bg" id="new-bot-modal" onclick="if(event.target===this)closeNewBotModal()">
+    <div class="modal">
+      <h3 style="font-size:15px;">新建独立项目助理</h3>
+      <input id="nb-id" placeholder="短 ID（英文，如 wallace / coco）" />
+      <input id="nb-name" placeholder="项目名称（如 华莱士日报）" />
+      <input id="nb-dir" placeholder="本地项目目录（如 ~/Desktop/ebcli）" />
+      <select id="nb-harness">
+        <option value="codex">Codex (GPT · 隔离 CODEX_HOME)</option>
+        <option value="claude">Claude Code (隔离 CLAUDE_CONFIG_DIR)</option>
+        <option value="antigravity">Antigravity (Gemini)</option>
+      </select>
+      <input id="nb-keywords" placeholder="路由关键词（逗号分隔，如 华莱士,日报）" />
+      <input id="nb-chats" placeholder="绑定飞书群 ID（可选，如 oc_xxx）" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+        <button class="btn-ghost" onclick="closeNewBotModal()">取消</button>
+        <button class="btn-primary" onclick="createBot()">创建助理</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+let appState = null;
+let activeBot = 'master';
+let activeTab = 'chat';
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  setTimeout(() => { el.style.display = 'none'; }, 2800);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  return res.json();
+}
+
+async function refreshState() {
+  appState = await api('/api/state');
+  document.getElementById('workspace-path').textContent = appState.workspace || '';
+  document.getElementById('master-harness-pill').textContent = appState.default_harness || 'codex';
+  document.getElementById('feishu-status').textContent =
+    `飞书监听：${(appState.feishu?.watch_chats || []).length} 个群 · 每 ${appState.feishu?.poll_interval_sec || 3}s`;
+
+  const badge = document.getElementById('inbox-badge');
+  badge.textContent = appState.pending_count > 0 ? `(${appState.pending_count})` : '';
+  badge.style.color = appState.pending_count > 0 ? 'var(--orange)' : '';
+
+  const list = document.getElementById('bot-list');
+  list.innerHTML = '';
+  for (const b of appState.bots || []) {
+    const div = document.createElement('div');
+    div.className = 'bot-item' + (activeBot === b.id ? ' active' : '');
+    div.onclick = () => selectBot(b.id);
+    div.innerHTML = `
+      <div class="bot-meta">
+        <div class="bot-name">${escapeHtml(b.name)}</div>
+        <div class="bot-sub">${escapeHtml(b.id)} · ${(b.bound_chats || []).length} 群</div>
+      </div>
+      <span class="pill">${escapeHtml(b.harness)}</span>`;
+    list.appendChild(div);
+  }
+  document.getElementById('nav-master').className = 'bot-item' + (activeBot === 'master' ? ' active' : '');
+  renderInbox();
+  syncHeader();
+}
+
+function syncHeader() {
+  if (!appState) return;
+  if (activeBot === 'master') {
+    document.getElementById('active-title').textContent = 'Master Brain · 主脑';
+    document.getElementById('harness-select').value = appState.default_harness || 'codex';
+  } else {
+    const b = (appState.bots || []).find(x => x.id === activeBot);
+    document.getElementById('active-title').textContent = b ? `${b.name} (${b.id})` : activeBot;
+    if (b) document.getElementById('harness-select').value = b.harness || 'codex';
+  }
+}
+
+async function selectBot(botId) {
+  activeBot = botId;
+  syncHeader();
+  await refreshState();
+  await loadBotDetails();
+}
+
+async function loadBotDetails() {
+  const d = await api(`/api/bot/${encodeURIComponent(activeBot)}/details`);
+  document.getElementById('soul-editor').value = d.soul || '';
+  document.getElementById('memory-editor').value = d.memory || '';
+  document.getElementById('mem-lines-badge').textContent = `${d.memory_lines || 0} / ${d.max_memory_lines || 200} 行`;
+  document.getElementById('topics-box').textContent =
+    (d.topics && d.topics.length) ? `已归档主题文件：${d.topics.join(', ')}` : '暂无分主题归档文件';
+
+  const chat = document.getElementById('chat-view');
+  chat.innerHTML = '';
+  if (!d.history || d.history.length === 0) {
+    chat.innerHTML = `<div class="empty-state">
+      <strong>${escapeHtml(activeBot === 'master' ? 'Master Brain 已就绪' : activeBot + ' 独立助理已就绪')}</strong><br/>
+      运行在独立隔离环境中（主 Codex 侧边栏 0 污染）。<br/>
+      右上角可随时切换底层模型，右侧交接记忆随时可查可改。
+    </div>`;
+  } else {
+    for (const m of d.history) appendMsgBubble(m.role, m.content, m.created_at);
+  }
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function appendMsgBubble(role, content, ts = '') {
+  const chat = document.getElementById('chat-view');
+  const empty = chat.querySelector('.empty-state');
+  if (empty) empty.remove();
+  const el = document.createElement('div');
+  el.className = `msg ${role}`;
+  el.textContent = content;
+  if (ts) {
+    const t = document.createElement('div');
+    t.className = 'msg-time';
+    t.textContent = ts;
+    el.appendChild(t);
+  }
+  chat.appendChild(el);
+  chat.scrollTop = chat.scrollHeight;
+  return el;
+}
+
+async function sendMessage() {
+  const inp = document.getElementById('msg-input');
+  const btn = document.getElementById('send-btn');
+  const text = inp.value.trim();
+  if (!text) return;
+  inp.value = '';
+  btn.disabled = true;
+  appendMsgBubble('user', text);
+  const thinking = appendMsgBubble('thinking', `⏳ 正在调用隔离模型（${document.getElementById('harness-select').value}）思考并处理，请稍候…`);
+  try {
+    const res = await api(`/api/bot/${encodeURIComponent(activeBot)}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ message: text }),
+    });
+    thinking.remove();
+    appendMsgBubble('assistant', res.reply || res.error || '(无输出)');
+  } catch (e) {
+    thinking.remove();
+    appendMsgBubble('assistant', '请求失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    inp.focus();
+  }
+}
+
+async function clearChat() {
+  await api(`/api/bot/${encodeURIComponent(activeBot)}/clear`, { method: 'POST', body: '{}' });
+  showToast('已开启新对话');
+  await loadBotDetails();
+}
+
+async function changeHarness() {
+  const harness = document.getElementById('harness-select').value;
+  const res = await api(`/api/bot/${encodeURIComponent(activeBot)}/harness`, {
+    method: 'POST',
+    body: JSON.stringify({ harness }),
+  });
+  if (res.ok) {
+    showToast(`已将 ${activeBot} 切换为 ${harness}（交接记忆完整保留）`);
+    await refreshState();
+  }
+}
+
+async function saveMemory() {
+  const soul = document.getElementById('soul-editor').value;
+  const memory = document.getElementById('memory-editor').value;
+  const res = await api(`/api/bot/${encodeURIComponent(activeBot)}/memory`, {
+    method: 'POST',
+    body: JSON.stringify({ soul, memory }),
+  });
+  if (res.ok) {
+    showToast(`已保存并重建 FTS5 索引（${res.fts_docs} 段）`);
+    await loadBotDetails();
+  }
+}
+
+async function runUpkeep() {
+  showToast('正在后台整理记忆并去重归档…');
+  const res = await api(`/api/bot/${encodeURIComponent(activeBot)}/upkeep`, { method: 'POST', body: '{}' });
+  if (res.ok) {
+    showToast(`整理完成：更新 ${res.report.ops_applied} 条，归档 ${res.report.archived_lines} 行`);
+    await loadBotDetails();
+  }
+}
+
+async function searchMemory() {
+  const q = document.getElementById('fts-query').value.trim();
+  const box = document.getElementById('fts-hits');
+  if (!q) { box.innerHTML = ''; return; }
+  const res = await api(`/api/memory/search?q=${encodeURIComponent(q)}`);
+  box.innerHTML = '';
+  if (!res.hits || !res.hits.length) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--muted);">未检索到匹配记忆</div>';
+    return;
+  }
+  for (const h of res.hits) {
+    const c = document.createElement('div');
+    c.className = 'hit-card';
+    c.innerHTML = `<div class="hit-src">${escapeHtml(h.source)}</div>${escapeHtml(h.snippet)}`;
+    box.appendChild(c);
+  }
+}
+
+function renderInbox() {
+  const box = document.getElementById('inbox-view');
+  box.innerHTML = '';
+  const tasks = (appState && appState.tasks) || [];
+  if (!tasks.length) {
+    box.innerHTML = '<div class="empty-state">暂无业务群待审批任务。<br/>当业务同学在绑定的群里 @你 时，自动排查卡片会出现在这里。</div>';
+    return;
+  }
+  for (const t of tasks) {
+    const card = document.createElement('div');
+    card.className = 'task-card';
+    const isPending = t.status === 'pending_confirm' || t.status === 'awaiting_delivery';
+    card.innerHTML = `
+      <div class="task-head">
+        <div><strong>#${escapeHtml(t.task_id)}</strong> · <span class="pill">${escapeHtml(t.bot_id)}</span> · ${escapeHtml(t.sender_name)}</div>
+        <span class="pill ${isPending ? 'badge' : ''}">${escapeHtml(t.status)}</span>
+      </div>
+      <div style="font-size:12.5px;color:var(--muted);">原消息：${escapeHtml(t.raw_text)}</div>
+      ${t.draft_reply ? `<div class="task-body">${escapeHtml(t.draft_reply)}</div>` : ''}
+      ${isPending ? `<div class="task-actions">
+        <button class="btn-green" onclick="taskApprove('${t.task_id}')">${t.status === 'awaiting_delivery' ? '确认发回原群' : '确认执行'}</button>
+        <input id="custom-${t.task_id}" placeholder="或输入改好的文案直接发回原群…" />
+        <button class="btn-ghost" onclick="taskCustomReply('${t.task_id}')">自定义回复</button>
+        <button class="btn-red" onclick="taskCancel('${t.task_id}')">取消</button>
+      </div>` : ''}`;
+    box.appendChild(card);
+  }
+}
+
+async function taskApprove(tid) {
+  const res = await api(`/api/tasks/${tid}/approve`, { method: 'POST', body: '{}' });
+  showToast(res.message || res.error || '已处理');
+  await refreshState();
+}
+async function taskCustomReply(tid) {
+  const txt = document.getElementById(`custom-${tid}`).value.trim();
+  if (!txt) return;
+  const res = await api(`/api/tasks/${tid}/reply`, { method: 'POST', body: JSON.stringify({ text: txt }) });
+  showToast(res.message || res.error || '已回复');
+  await refreshState();
+}
+async function taskCancel(tid) {
+  await api(`/api/tasks/${tid}/cancel`, { method: 'POST', body: '{}' });
+  showToast(`已取消 #${tid}`);
+  await refreshState();
+}
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.getElementById('tab-chat').className = 'tab' + (tab === 'chat' ? ' active' : '');
+  document.getElementById('tab-inbox').className = 'tab' + (tab === 'inbox' ? ' active' : '');
+  document.getElementById('chat-view').style.display = tab === 'chat' ? 'flex' : 'none';
+  document.getElementById('composer').style.display = tab === 'chat' ? 'flex' : 'none';
+  document.getElementById('inbox-view').style.display = tab === 'inbox' ? 'flex' : 'none';
+}
+
+function openNewBotModal() { document.getElementById('new-bot-modal').style.display = 'flex'; }
+function closeNewBotModal() { document.getElementById('new-bot-modal').style.display = 'none'; }
+async function createBot() {
+  const payload = {
+    id: document.getElementById('nb-id').value.trim(),
+    name: document.getElementById('nb-name').value.trim(),
+    project_dir: document.getElementById('nb-dir').value.trim(),
+    harness: document.getElementById('nb-harness').value,
+    keywords: document.getElementById('nb-keywords').value.trim(),
+    bound_chats: document.getElementById('nb-chats').value.trim(),
+  };
+  const res = await api('/api/bots', { method: 'POST', body: JSON.stringify(payload) });
+  if (res.ok) {
+    closeNewBotModal();
+    showToast(`已创建助理 ${res.bot_id}`);
+    await selectBot(res.bot_id);
+  } else {
+    showToast(res.error || '创建失败');
+  }
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+document.getElementById('msg-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+
+(async () => {
+  await refreshState();
+  await loadBotDetails();
+  setInterval(refreshState, 5000);
+})();
+</script>
+</body>
+</html>

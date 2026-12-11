@@ -15,4 +15,4 @@ dependencies = []
 agent-hub = "cmd.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agents*", "channels*", "cmd*", "config*", "core*", "daemon*", "hub*", "mcp*", "memory*", "scheduler*"]
+include = ["agents*", "channels*", "cmd*", "config*", "core*", "daemon*", "hub*", "mcp*", "memory*", "scheduler*", "web*"]
