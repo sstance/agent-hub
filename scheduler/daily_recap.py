@@ -51,8 +51,15 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
         for cid in b.bound_chats:
             chat_names[cid] = f"{b.name} ({b.id})"
 
+    known_chat_names: Dict[str, str] = {}
     with sqlite3.connect(cfg.state_db_path) as conn:
         conn.row_factory = sqlite3.Row
+        try:
+            for row in conn.execute("SELECT chat_id, name FROM known_bot_chats").fetchall():
+                if row["chat_id"] and row["name"]:
+                    known_chat_names[str(row["chat_id"])] = str(row["name"])
+        except sqlite3.OperationalError:
+            pass
         turns = conn.execute(
             "SELECT chat_id, role, content, created_at FROM chat_history WHERE created_at LIKE ? ORDER BY seq ASC",
             (like_prefix,),
@@ -68,6 +75,13 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
             ).fetchall()
         except sqlite3.OperationalError:
             jobs = []
+
+    for b in cfg.bots.values():
+        for cid in b.bound_chats:
+            grp = known_chat_names.get(cid) or b.name
+            chat_names[cid] = f"项目:{b.name} | 群名称:{grp}"
+    if cfg.feishu.owner_chat_id:
+        chat_names[cfg.feishu.owner_chat_id] = "项目:主脑私聊 | 群名称:开发应用私聊"
 
     by_chat: Dict[str, List[str]] = {}
     for t in turns:
@@ -101,39 +115,49 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
     )
 
 
-def _build_chat_link_map(cfg: WorkspaceConfig) -> Dict[str, str]:
-    """Map bot/group names & IDs to clickable Feishu applink URLs."""
-    links: Dict[str, str] = {}
-    if cfg.feishu.owner_chat_id:
-        url = f"https://applink.feishu.cn/client/chat/open?openChatId={cfg.feishu.owner_chat_id}"
-        links["主脑私聊"] = url
-        links["master"] = url
+def _build_group_name_map(cfg: WorkspaceConfig) -> Dict[str, str]:
+    """Map bot/project names & IDs to plain Feishu group names (no hyperlinks)."""
+    known_chat_names: Dict[str, str] = {}
+    if cfg.state_db_path.exists():
+        try:
+            with sqlite3.connect(cfg.state_db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                for row in conn.execute("SELECT chat_id, name FROM known_bot_chats").fetchall():
+                    if row["chat_id"] and row["name"]:
+                        known_chat_names[str(row["chat_id"])] = str(row["name"])
+        except sqlite3.OperationalError:
+            pass
+
+    groups: Dict[str, str] = {
+        "主脑私聊": "开发应用私聊",
+        "master": "开发应用私聊",
+    }
     for b in cfg.bots.values():
-        if b.bound_chats:
-            cid = b.bound_chats[0]
-            url = f"https://applink.feishu.cn/client/chat/open?openChatId={cid}"
-            links[b.name] = url
-            links[b.id] = url
-            links[f"{b.name} ({b.id})"] = url
-    return links
+        grp = b.name
+        if b.bound_chats and b.bound_chats[0] in known_chat_names:
+            grp = known_chat_names[b.bound_chats[0]]
+        groups[b.name] = grp
+        groups[b.id] = grp
+        groups[f"{b.name} ({b.id})"] = grp
+    return groups
 
 
-def _resolve_chat_url(proj_label: str, chat_links: Dict[str, str]) -> Optional[str]:
-    if proj_label in chat_links:
-        return chat_links[proj_label]
+def _resolve_group_name(proj_label: str, group_map: Dict[str, str]) -> str:
+    if proj_label in group_map:
+        return group_map[proj_label]
     low = proj_label.lower()
-    for k, url in chat_links.items():
+    for k, grp in group_map.items():
         if k.lower() in low or low in k.lower():
-            return url
-    return None
+            return grp
+    return "-"
 
 
 def build_recap_docx_xml(
     stats: DailyStats,
     structured: Dict[str, Any],
-    chat_links: Optional[Dict[str, str]] = None,
+    group_names: Optional[Dict[str, str]] = None,
 ) -> str:
-    """Build a visual, 1-screen native Feishu DocxXML dashboard (cards + 2-column done/todo + compact table)."""
+    """Build a visual, 1-screen native Feishu DocxXML dashboard (cards + 2-column done/todo + 4-col table)."""
     headline = _esc(structured.get("headline") or f"{stats.target_date} 工作进展已归档。")
     done_items: List[str] = [str(x).strip() for x in (structured.get("done") or []) if str(x).strip()][:5]
     todo_items: List[str] = [str(x).strip() for x in (structured.get("todo") or []) if str(x).strip()][:5]
@@ -151,12 +175,12 @@ def build_recap_docx_xml(
     )
 
     table_rows_xml = []
-    links_map = chat_links or {}
+    gmap = group_names or {}
     for r in rows:
         raw_proj = str(r.get("project", "")).strip()
+        raw_grp = str(r.get("group", "")).strip() or _resolve_group_name(raw_proj, gmap)
         proj = _esc(raw_proj)
-        chat_url = _resolve_chat_url(raw_proj, links_map)
-        proj_cell = f'<a href="{_esc(chat_url)}"><b>{proj}</b></a>' if chat_url else f"<b>{proj}</b>"
+        grp = _esc(raw_grp)
         summary = _esc(r.get("summary", ""))
         status = str(r.get("status", "推进中")).strip()
         if "完成" in status or "done" in status.lower():
@@ -170,7 +194,8 @@ def build_recap_docx_xml(
             badge = f"🔧 {_esc(status.replace('🔧', '').strip() or '推进中')}"
         table_rows_xml.append(
             f"<tr>"
-            f"<td><p>{proj_cell}</p></td>"
+            f"<td><p><b>{proj}</b></p></td>"
+            f"<td><p>{grp}</p></td>"
             f"<td><p>{summary}</p></td>"
             f'<td background-color="{bg}" vertical-align="middle"><p align="center">{badge}</p></td>'
             f"</tr>"
@@ -181,9 +206,10 @@ def build_recap_docx_xml(
         table_block = (
             "<h2>📌 项目速览</h2>"
             "<table>"
-            '<colgroup><col width="190" /><col width="510" /><col width="120" /></colgroup>'
+            '<colgroup><col width="150" /><col width="180" /><col width="380" /><col width="110" /></colgroup>'
             "<thead><tr>"
-            '<th background-color="light-gray"><p><b>项目 / 群</b></p></th>'
+            '<th background-color="light-gray"><p><b>项目</b></p></th>'
+            '<th background-color="light-gray"><p><b>群名称</b></p></th>'
             '<th background-color="light-gray"><p><b>一句话进展</b></p></th>'
             '<th background-color="light-gray"><p align="center"><b>状态</b></p></th>'
             "</tr></thead>"
@@ -358,7 +384,7 @@ def _extract_structured_recap(brain: MasterBrain, stats: DailyStats, dry_run: bo
         '  "done": ["每条不超过18字，最多4条昨日完成项"],\n'
         '  "todo": ["每条不超过20字，最多4条今日必盯待办"],\n'
         '  "projects": [\n'
-        '    {"project": "项目或群名(<=10字)", "summary": "一句话进展(<=24字)", "status": "已完成|推进中|待跟进"}\n'
+        '    {"project": "项目名(<=10字)", "group": "对应飞书群名称(原文照抄)", "summary": "一句话进展(<=24字)", "status": "已完成|推进中|待跟进"}\n'
         "  ]\n"
         "}\n\n"
         f"--- {stats.target_date} 原始记录 ---\n{stats.raw_digest[:5000]}\n"
@@ -393,8 +419,8 @@ def generate_daily_recap(
     brain = MasterBrain(cfg)
 
     structured = _extract_structured_recap(brain, stats, dry_run=dry_run)
-    chat_links = _build_chat_link_map(cfg)
-    xml_body = build_recap_docx_xml(stats, structured, chat_links=chat_links)
+    group_names = _build_group_name_map(cfg)
+    xml_body = build_recap_docx_xml(stats, structured, group_names=group_names)
 
     # Compact card preview (ultra-short, 4 lines max)
     card_lines = [f"✨ **{structured.get('headline', '')}**"]
@@ -420,7 +446,10 @@ def generate_daily_recap(
         *[f"- [ ] {x}" for x in (structured.get("todo") or [])],
         "",
         "## 项目速览",
-        *[f"- **{r.get('project')}** [{r.get('status')}]: {r.get('summary')}" for r in (structured.get("projects") or [])],
+        *[
+            f"- **{r.get('project')}**（{r.get('group') or '-'}）[{r.get('status')}]: {r.get('summary')}"
+            for r in (structured.get("projects") or [])
+        ],
     ]
     archive_path.write_text("\n".join(md_lines).strip() + "\n", encoding="utf-8")
     brain.memory.reindex_fts()
