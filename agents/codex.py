@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from core.registry import register_agent
 from core.types import AgentAdapter, AgentRunOptions, AgentRunResult
@@ -45,18 +46,20 @@ class CodexAdapter(AgentAdapter):
 
         return isolated_home
 
-    def build_command(self, opts: AgentRunOptions) -> List[str]:
+    def build_command(self, opts: AgentRunOptions, output_file: Optional[Path] = None) -> List[str]:
         binary = shutil.which("codex") or "codex"
         cmd = [binary, "exec", "--skip-git-repo-check"]
         if opts.ephemeral:
             cmd.append("--ephemeral")
+        if output_file is not None:
+            cmd.extend(["-o", str(output_file)])
         cmd.append(opts.prompt)
         return cmd
 
     def run(self, opts: AgentRunOptions) -> AgentRunResult:
         iso_home = self.prepare_isolated_home(opts.isolated_home)
-        cmd = self.build_command(opts)
         if opts.dry_run:
+            cmd = self.build_command(opts)
             return AgentRunResult(
                 ok=True,
                 exit_code=0,
@@ -70,23 +73,36 @@ class CodexAdapter(AgentAdapter):
         env["CODEX_HOME"] = str(iso_home)
         env.update(opts.extra_env)
 
-        proc = subprocess.run(
-            cmd,
-            cwd=str(opts.cwd),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=opts.timeout_sec,
-            check=False,
-        )
-        return AgentRunResult(
-            ok=proc.returncode == 0,
-            exit_code=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
-            command=cmd,
-            isolated_home=iso_home,
-        )
+        with tempfile.NamedTemporaryFile(prefix="agent-hub-reply-", suffix=".md", delete=False) as tf:
+            reply_path = Path(tf.name)
+        cmd = self.build_command(opts, output_file=reply_path)
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(opts.cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=opts.timeout_sec,
+                check=False,
+            )
+            clean_reply = ""
+            if reply_path.exists():
+                clean_reply = reply_path.read_text(encoding="utf-8", errors="replace").strip()
+            final_stdout = clean_reply or proc.stdout
+            return AgentRunResult(
+                ok=proc.returncode == 0,
+                exit_code=proc.returncode,
+                stdout=final_stdout,
+                stderr=proc.stderr,
+                command=cmd,
+                isolated_home=iso_home,
+            )
+        finally:
+            try:
+                reply_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 register_agent("codex", CodexAdapter)

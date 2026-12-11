@@ -163,12 +163,18 @@ class TestV03McpClaudeCards(unittest.TestCase):
         engine = HubEngine(self.cfg, bot_plat, dry_run=True)
         self.assertIn("未找到任务 #T001", engine.handle_event(ev))
 
-        # Owner greeting in Master Brain P2P replies directly without creating a #T001 task
+        # Owner help command replies immediately without creating a #T001 task
         from core.types import IncomingEvent
 
-        hi_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_hi", "Alex", "你好")
-        hi_reply = engine.handle_event(hi_ev)
-        self.assertIn("主脑在线", hi_reply)
+        help_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_help", "Alex", "帮助")
+        help_reply = engine.handle_event(help_ev)
+        self.assertIn("主脑在线", help_reply)
+        self.assertEqual(len(engine.state.list_tasks()), 0)
+
+        # Owner natural chat ("你是谁") invokes isolated Master Brain AI (not hardcoded fallback)
+        chat_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_who", "Alex", "你是谁")
+        chat_reply = engine.handle_event(chat_ev)
+        self.assertIn("CODEX_HOME=", chat_reply)
         self.assertEqual(len(engine.state.list_tasks()), 0)
 
         # Owner direct prompt mentioning a project runs directly without #T001 confirmation friction

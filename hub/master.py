@@ -136,3 +136,39 @@ class MasterBrain:
         )
         with self._project_lock(spec.id):
             return adapter.run(opts)
+
+    def build_master_prompt(self, user_message: str) -> str:
+        """Build a context-aware prompt for Master Brain direct conversation with the owner."""
+        bots_summary = "\n".join(
+            f"- `{b.id}` ({b.name}): dir={b.project_dir}, keywords={b.keywords}, desc={b.description}"
+            for b in sorted(self.cfg.bots.values(), key=lambda x: x.id)
+        ) or "- (none)"
+        master_index = self.memory.read_master_index()[:2500]
+        catalog = self.memory.read_catalog()[:2000]
+        return (
+            "你是 agent-hub 的主脑（Master Brain），负责统筹用户本机的所有独立项目 Bot、共享能力目录与日常任务。\n"
+            "要求：\n"
+            "1. 用自然、简洁、有温度的中文直接回答用户，绝不要机械复读模板。\n"
+            "2. 你了解下方所有已接入的项目 Bot、项目摘要与共享能力目录。\n"
+            "3. 回复将直接渲染在飞书 Markdown 卡片中，请保持排版清爽简练。\n\n"
+            f"--- 已接入项目 Bot ---\n{bots_summary}\n\n"
+            f"--- 全局项目记忆摘要 (master/INDEX.md) ---\n{master_index}\n\n"
+            f"--- 共享能力目录 (CATALOG.md) ---\n{catalog}\n\n"
+            f"--- 用户消息 ---\n{user_message}\n"
+        )
+
+    def run_master_chat(self, user_message: str, dry_run: bool = False) -> AgentRunResult:
+        """Run a real AI response via the isolated Master Brain harness (zero main-Codex clutter)."""
+        adapter = create_agent(self.cfg.default_harness)
+        isolated_home = self.cfg.codex_homes_root / "master"
+        prompt = self.build_master_prompt(user_message)
+        opts = AgentRunOptions(
+            cwd=self.cfg.root,
+            prompt=prompt,
+            isolated_home=isolated_home,
+            ephemeral=True,
+            dry_run=dry_run,
+            timeout_sec=180,
+        )
+        with self._project_lock("master"):
+            return adapter.run(opts)

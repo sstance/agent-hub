@@ -32,13 +32,6 @@ _NOISE_PATTERNS = {
 
 
 _GREETING_PATTERNS = {
-    "hi",
-    "hello",
-    "hey",
-    "你好",
-    "您好",
-    "在吗",
-    "在不在",
     "help",
     "帮助",
     "菜单",
@@ -226,18 +219,15 @@ class HubEngine:
             self.platform.send_to_owner(f"执行失败 · {spec.id}", reply_body)
             return reply_body
 
-        # General / cross-project question: answer via Master Brain memory & catalog
-        ans = self.brain.ask_master("master", event.text, max_chars=1000)
-        if ans.sources:
-            src_list = "、".join(f"`{s}`" for s in ans.sources)
-            body = f"{ans.answer}\n\n**参考来源**：{src_list}"
-        else:
-            candidates = "、".join(f"`{b}`" for b in sorted(self.cfg.bots.keys())) or "无"
-            body = (
-                f"已收到：`{event.text}`\n\n"
-                f"暂未匹配到特定项目或已有记忆条目。如需派给某个项目 Bot 执行，可在消息里带上项目名（当前可用：{candidates}）。"
-            )
-        self.platform.send_to_owner("主脑回复", body)
+        # General / cross-project conversation: invoke real isolated Master Brain LLM
+        res = self.brain.run_master_chat(event.text, dry_run=self.dry_run)
+        if res.ok:
+            body = (res.stdout or "(无回复)").strip()[:2800]
+            self.platform.send_to_owner("agent-hub · 主脑", body)
+            return body
+        err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
+        body = f"主脑调用底层模型失败：\n```\n{err[:1000]}\n```"
+        self.platform.send_to_owner("主脑异常", body)
         return body
 
     def _is_owner_control_chat(self, event: IncomingEvent) -> bool:
