@@ -128,6 +128,7 @@ class FeishuUserPlatform(PlatformAdapter):
         watch_chats: Optional[List[str]] = None,
         poll_interval_sec: int = 30,
         dry_run: bool = False,
+        owner_notify_as: str = "bot",
     ) -> None:
         self.identity = identity
         self.owner_name = owner_name
@@ -135,6 +136,7 @@ class FeishuUserPlatform(PlatformAdapter):
         self.watch_chats = watch_chats or []
         self.poll_interval_sec = poll_interval_sec
         self.dry_run = dry_run
+        self.owner_notify_as = owner_notify_as
         self.lark_bin = shutil.which("lark-cli") or "lark-cli"
 
     def fetch_recent_messages(self, chat_id: str, start_iso: str, end_iso: str) -> List[dict]:
@@ -251,14 +253,16 @@ class FeishuUserPlatform(PlatformAdapter):
         text: str,
         reply_to: Optional[str] = None,
         card_json: Optional[str] = None,
+        identity_override: Optional[str] = None,
     ) -> List[str]:
+        as_id = identity_override or self.identity
         if reply_to:
             cmd = [
                 self.lark_bin,
                 "im",
                 "+messages-reply",
                 "--as",
-                self.identity,
+                as_id,
                 "--message-id",
                 reply_to,
             ]
@@ -268,7 +272,7 @@ class FeishuUserPlatform(PlatformAdapter):
                 "im",
                 "+messages-send",
                 "--as",
-                self.identity,
+                as_id,
                 "--chat-id",
                 chat_id,
             ]
@@ -284,12 +288,19 @@ class FeishuUserPlatform(PlatformAdapter):
         text: str,
         reply_to: Optional[str] = None,
         card_json: Optional[str] = None,
+        identity_override: Optional[str] = None,
     ) -> None:
         if self.dry_run or (not chat_id and not reply_to):
             preview = card_json if card_json is not None else text
             print(f"[feishu-user dry-run -> {chat_id or reply_to or 'owner'}]\n{preview}\n")
             return
-        cmd = self._build_send_cmd(chat_id, text, reply_to=reply_to, card_json=card_json)
+        cmd = self._build_send_cmd(
+            chat_id,
+            text,
+            reply_to=reply_to,
+            card_json=card_json,
+            identity_override=identity_override,
+        )
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"lark-cli send failed ({proc.returncode}): {proc.stderr.strip()}")
@@ -299,7 +310,7 @@ class FeishuUserPlatform(PlatformAdapter):
 
     def send_to_owner(self, title: str, body: str) -> None:
         msg = f"【{title}】\n{body}"
-        self._send_via_lark_cli(self.owner_chat_id, msg)
+        self._send_via_lark_cli(self.owner_chat_id, msg, identity_override=self.owner_notify_as)
 
     def reply(self, event: IncomingEvent, body: str) -> None:
         self._send_via_lark_cli(event.chat_id, body, reply_to=event.message_id)
