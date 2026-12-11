@@ -125,7 +125,7 @@ class HubEngine:
                 except Exception:
                     pass
 
-    def maybe_sync_codex(self, interval_sec: int = 600) -> None:
+    def maybe_sync_codex(self, interval_sec: int = 120) -> None:
         """Periodically sync new & continued primary ~/.codex sessions (read-only, zero LLM cost)."""
         now = time.time()
         if now - self._last_codex_sync_ts < interval_sec:

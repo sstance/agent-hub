@@ -13,6 +13,7 @@ from config.loader import WorkspaceConfig
 from core.registry import create_agent
 from core.types import AgentRunOptions, AgentRunResult, BotSpec, IncomingEvent, MasterAnswer
 from hub.state import HubStateStore
+from memory.codex_sync import read_recent_codex_sync
 from memory.store import MAX_MEMORY_LINES, MemoryStore
 
 
@@ -103,6 +104,12 @@ class MasterBrain:
         bot_doc = self.memory.bot_spec_doc_path(spec.id)
         bot_doc_text = bot_doc.read_text(encoding="utf-8") if bot_doc.exists() else ""
         bot_mem, _, _ = self.memory.read_bot_memory_capped(spec.id, max_lines=MAX_MEMORY_LINES)
+        codex_sync = read_recent_codex_sync(self.cfg, spec.id, limit=15)
+        codex_sync_block = (
+            f"\n--- RECENT DIRECT CODEX UPDATES (bots/{spec.id}/memory/codex-sync.md) ---\n{codex_sync}\n"
+            if codex_sync
+            else ""
+        )
         soul_block = f"\n--- HARD RULES (SOUL.md) ---\n{soul_text}\n" if soul_text else ""
         history_block = f"\n--- RECENT CONVERSATION ---\n{history_text}\n" if history_text else ""
 
@@ -130,6 +137,7 @@ class MasterBrain:
             f"{soul_block}\n"
             f"--- BOT PROFILE ---\n{bot_doc_text}\n\n"
             f"--- PROJECT MEMORY (<=200 lines, O(1) handoff truth) ---\n{bot_mem}\n"
+            f"{codex_sync_block}"
             f"{master_hint_block}"
             f"{history_block}\n"
             f"--- CURRENT TASK ---\n{task_text}\n"
@@ -159,9 +167,13 @@ class MasterBrain:
         if imgs:
             effective_task = f"{task_text}\n\n（本消息附带 {len(imgs)} 张图片，已通过视觉输入附加，请结合图片内容直接分析与回复。）"
 
-        # When resuming an existing per-chat session, send ONLY the new turn (saves ~80% prompt tokens).
+        # When resuming an existing per-chat session, send ONLY the new turn (+ latest direct Codex updates if any).
         if session_id and not ephemeral:
-            prompt = effective_task
+            recent_sync = read_recent_codex_sync(self.cfg, spec.id, limit=5)
+            if recent_sync:
+                prompt = f"[主 Codex 最新同步记录（本项目）]\n{recent_sync}\n\n{effective_task}"
+            else:
+                prompt = effective_task
         else:
             prompt = self.build_bot_prompt(spec, effective_task, history_text=history_text)
 
