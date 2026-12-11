@@ -474,6 +474,9 @@ class HubEngine:
         feishu_sec[target_key] = lst
         pjson.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+        # Auto-bootstrap MEMORY.md from the new group's recent Feishu history so it's never an empty shell
+        bootstrap_note = self._bootstrap_group_memory(bot_id, cname, cid)
+
         # Hot-reload in-memory config & platform watched lists (no daemon restart required!)
         self.cfg = load_workspace(self.cfg.root)
         self.brain = MasterBrain(self.cfg)
@@ -488,7 +491,90 @@ class HubEngine:
         self.state.mark_known_bot_chat(cid, cname, status=f"approved_{mode}")
         self.state.update_task(rec.task_id, status="delivered", bot_id=bot_id)
         mode_desc = "全员可用（@机器人 直回）" if mode == "open" else "仅监听（@你 审批模式）"
-        return f"已审批通过并热接入新群 **{cname}**！\n- 独立 Bot：`{bot_id}`\n- 模式：{mode_desc}\n- 状态：已实时生效，无需重启。"
+        return (
+            f"已审批通过并热接入新群 **{cname}**！\n"
+            f"- 独立 Bot：`{bot_id}`\n"
+            f"- 模式：{mode_desc}\n"
+            f"- 历史记忆冷启动：{bootstrap_note}\n"
+            f"- 状态：已实时生效，无需重启。"
+        )
+
+    def _bootstrap_group_memory(self, bot_id: str, cname: str, chat_id: str) -> str:
+        """Pull up to 20 recent messages of a newly onboarded group and distill them into its MEMORY.md."""
+        mem_path = self.cfg.bots_dir / bot_id / "MEMORY.md"
+        if self.dry_run:
+            mem_path.write_text(
+                f"# Memory · {cname} ({bot_id})\n\n## 群核心职责与日常任务\n- **飞书群**：{cname}（`{chat_id}`）\n",
+                encoding="utf-8",
+            )
+            return "dry-run 已初始化基础记忆"
+
+        import shutil
+        import subprocess
+
+        lark_bin = shutil.which("lark-cli") or "lark-cli"
+        proc = subprocess.run(
+            [
+                lark_bin,
+                "im",
+                "+chat-messages-list",
+                "--as",
+                self.cfg.feishu.identity,
+                "--chat-id",
+                chat_id,
+                "--page-size",
+                "20",
+                "--order",
+                "desc",
+                "--no-reactions",
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        msgs = []
+        if proc.returncode == 0:
+            try:
+                msgs = list((json.loads(proc.stdout or "{}").get("data") or {}).get("messages") or [])
+            except json.JSONDecodeError:
+                msgs = []
+
+        lines = []
+        for m in reversed(msgs):
+            if m.get("deleted") is True:
+                continue
+            sender = (m.get("sender") or {}).get("name") or "?"
+            ts = str(m.get("create_time", ""))
+            content = str(m.get("content", "")).replace("\n", " ")[:220]
+            if content:
+                lines.append(f"[{ts}] {sender}: {content}")
+
+        if not lines:
+            mem_path.write_text(
+                f"# Memory · {cname} ({bot_id})\n\n## 群核心职责与日常任务\n- **飞书群**：{cname}（`{chat_id}`）\n- （该群暂无可读取的历史消息）\n",
+                encoding="utf-8",
+            )
+            return "该群暂无历史消息，已写入基础框架"
+
+        raw_transcript = "\n".join(lines[-20:])
+        distill_prompt = (
+            f"请阅读飞书群「{cname}」（{chat_id}）最近的聊天记录，提炼一份精简的 Markdown 交接记忆（不超过 40 行），"
+            "包含：群核心职责、每日/每周交付物、关键指标或表格/脚本线索、主要对接人。只输出 Markdown 正文，不要寒暄。\n\n"
+            f"--- 近期群消息 ---\n{raw_transcript}\n"
+        )
+        res = self.brain.run_master_chat(distill_prompt, dry_run=False)
+        if res.ok and (res.stdout or "").strip():
+            body = res.stdout.strip()
+        else:
+            body = "## 近期群聊摘录\n" + "\n".join(f"- {ln}" for ln in lines[-10:])
+
+        mem_path.write_text(
+            f"# Memory · {cname} ({bot_id})\n\n- **飞书群**：{cname}（`{chat_id}`）\n\n{body}\n",
+            encoding="utf-8",
+        )
+        return f"已拉取 {len(lines)} 条近期消息并提炼写入 MEMORY.md"
 
     def _try_handle_owner_command(self, text: str, chat_id: str = "") -> Optional[str]:
         s = text.strip()
