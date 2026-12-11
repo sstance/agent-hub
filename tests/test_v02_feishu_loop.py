@@ -201,8 +201,8 @@ class TestV02FeishuLoop(unittest.TestCase):
                 "message_id": "om_bot_card",
                 "msg_type": "interactive",
                 "create_time": "2026-12-11 09:52",
-                "content": "<card title='soona'>日报已更新</card>",
-                "sender": {"id": "cli_xxx", "sender_type": "app", "name": "开发应用"},
+                "content": "<card title='agent-hub'>日报已更新</card>",
+                "sender": {"id": "cli_xxx", "sender_type": "app", "name": "Demo Bot"},
             },
             {
                 "message_id": "om_owner_cmd",

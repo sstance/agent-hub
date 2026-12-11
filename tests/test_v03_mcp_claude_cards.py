@@ -127,18 +127,18 @@ class TestV03McpClaudeCards(unittest.TestCase):
         mem = brain.memory
 
         # 1. Mem0-style CRUD upsert overwrites conflicting fact instead of leaving duplicates
-        _, act1 = mem.upsert_fact("alpha", "测试群", "多啦采集测试群")
+        _, act1 = mem.upsert_fact("alpha", "测试群", "旧测试群A")
         self.assertEqual(act1, "added")
-        _, act2 = mem.upsert_fact("alpha", "测试群", "个人测试AI")
+        _, act2 = mem.upsert_fact("alpha", "测试群", "新测试群B")
         self.assertEqual(act2, "updated")
         raw = mem.read_bot_memory("alpha")
-        self.assertIn("个人测试AI", raw)
-        self.assertNotIn("多啦采集测试群", raw)
+        self.assertIn("新测试群B", raw)
+        self.assertNotIn("旧测试群A", raw)
 
         # 2. CJK-safe SQLite FTS5 recall finds the updated fact and topic files
         mem.write_topic_memory("alpha", "feishu-rules", "# 飞书规则\n所有写表后必须逐格回读。")
-        hits = mem.search_fts("个人测试AI", bot_id="alpha")
-        self.assertTrue(any("个人测试AI" in h.snippet for h in hits))
+        hits = mem.search_fts("新测试群B", bot_id="alpha")
+        self.assertTrue(any("新测试群B" in h.snippet for h in hits))
         topic_hits = mem.search_fts("逐格回读", bot_id="alpha")
         self.assertTrue(any("memory/feishu-rules.md" in h.source for h in topic_hits))
 
