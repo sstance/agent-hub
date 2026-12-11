@@ -101,7 +101,38 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
     )
 
 
-def build_recap_docx_xml(stats: DailyStats, structured: Dict[str, Any]) -> str:
+def _build_chat_link_map(cfg: WorkspaceConfig) -> Dict[str, str]:
+    """Map bot/group names & IDs to clickable Feishu applink URLs."""
+    links: Dict[str, str] = {}
+    if cfg.feishu.owner_chat_id:
+        url = f"https://applink.feishu.cn/client/chat/open?openChatId={cfg.feishu.owner_chat_id}"
+        links["主脑私聊"] = url
+        links["master"] = url
+    for b in cfg.bots.values():
+        if b.bound_chats:
+            cid = b.bound_chats[0]
+            url = f"https://applink.feishu.cn/client/chat/open?openChatId={cid}"
+            links[b.name] = url
+            links[b.id] = url
+            links[f"{b.name} ({b.id})"] = url
+    return links
+
+
+def _resolve_chat_url(proj_label: str, chat_links: Dict[str, str]) -> Optional[str]:
+    if proj_label in chat_links:
+        return chat_links[proj_label]
+    low = proj_label.lower()
+    for k, url in chat_links.items():
+        if k.lower() in low or low in k.lower():
+            return url
+    return None
+
+
+def build_recap_docx_xml(
+    stats: DailyStats,
+    structured: Dict[str, Any],
+    chat_links: Optional[Dict[str, str]] = None,
+) -> str:
     """Build a visual, 1-screen native Feishu DocxXML dashboard (cards + 2-column done/todo + compact table)."""
     headline = _esc(structured.get("headline") or f"{stats.target_date} 工作进展已归档。")
     done_items: List[str] = [str(x).strip() for x in (structured.get("done") or []) if str(x).strip()][:5]
@@ -120,8 +151,12 @@ def build_recap_docx_xml(stats: DailyStats, structured: Dict[str, Any]) -> str:
     )
 
     table_rows_xml = []
+    links_map = chat_links or {}
     for r in rows:
-        proj = _esc(r.get("project", ""))
+        raw_proj = str(r.get("project", "")).strip()
+        proj = _esc(raw_proj)
+        chat_url = _resolve_chat_url(raw_proj, links_map)
+        proj_cell = f'<a href="{_esc(chat_url)}"><b>{proj}</b></a>' if chat_url else f"<b>{proj}</b>"
         summary = _esc(r.get("summary", ""))
         status = str(r.get("status", "推进中")).strip()
         if "完成" in status or "done" in status.lower():
@@ -135,7 +170,7 @@ def build_recap_docx_xml(stats: DailyStats, structured: Dict[str, Any]) -> str:
             badge = f"🔧 {_esc(status.replace('🔧', '').strip() or '推进中')}"
         table_rows_xml.append(
             f"<tr>"
-            f"<td><p><b>{proj}</b></p></td>"
+            f"<td><p>{proj_cell}</p></td>"
             f"<td><p>{summary}</p></td>"
             f'<td background-color="{bg}" vertical-align="middle"><p align="center">{badge}</p></td>'
             f"</tr>"
@@ -358,7 +393,8 @@ def generate_daily_recap(
     brain = MasterBrain(cfg)
 
     structured = _extract_structured_recap(brain, stats, dry_run=dry_run)
-    xml_body = build_recap_docx_xml(stats, structured)
+    chat_links = _build_chat_link_map(cfg)
+    xml_body = build_recap_docx_xml(stats, structured, chat_links=chat_links)
 
     # Compact card preview (ultra-short, 4 lines max)
     card_lines = [f"✨ **{structured.get('headline', '')}**"]
