@@ -138,6 +138,7 @@ class MasterBrain:
         ephemeral: bool = False,
         dry_run: bool = False,
         history_text: str = "",
+        image_paths: Optional[List[Path]] = None,
     ) -> AgentRunResult:
         """Execute a task inside a project bot's isolated harness home with per-project concurrency locking."""
         if bot_id not in self.cfg.bots:
@@ -146,13 +147,18 @@ class MasterBrain:
         spec = self.cfg.bots[bot_id]
         adapter = create_agent(spec.harness)
         isolated_home = self.cfg.codex_homes_root / "bots" / spec.id
-        prompt = self.build_bot_prompt(spec, task_text, history_text=history_text)
+        imgs = list(image_paths or [])
+        effective_task = task_text
+        if imgs:
+            effective_task = f"{task_text}\n\n（本消息附带 {len(imgs)} 张图片，已通过视觉输入附加，请结合图片内容直接分析与回复。）"
+        prompt = self.build_bot_prompt(spec, effective_task, history_text=history_text)
 
         opts = AgentRunOptions(
             cwd=spec.project_dir,
             prompt=prompt,
             isolated_home=isolated_home,
             ephemeral=ephemeral,
+            image_paths=imgs,
             dry_run=dry_run,
         )
         with self._project_lock(spec.id):
@@ -191,16 +197,22 @@ class MasterBrain:
         user_message: str,
         dry_run: bool = False,
         history_text: str = "",
+        image_paths: Optional[List[Path]] = None,
     ) -> AgentRunResult:
         """Run a real AI response via the isolated Master Brain harness (zero main-Codex clutter)."""
         adapter = create_agent(self.cfg.default_harness)
         isolated_home = self.cfg.codex_homes_root / "master"
-        prompt = self.build_master_prompt(user_message, history_text=history_text)
+        imgs = list(image_paths or [])
+        effective_msg = user_message
+        if imgs:
+            effective_msg = f"{user_message}\n\n（本消息附带 {len(imgs)} 张图片，已通过视觉输入附加，请结合图片内容直接分析与回复。）"
+        prompt = self.build_master_prompt(effective_msg, history_text=history_text)
         opts = AgentRunOptions(
             cwd=self.cfg.root,
             prompt=prompt,
             isolated_home=isolated_home,
             ephemeral=True,
+            image_paths=imgs,
             dry_run=dry_run,
             timeout_sec=180,
         )

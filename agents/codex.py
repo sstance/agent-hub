@@ -53,6 +53,8 @@ class CodexAdapter(AgentAdapter):
             cmd.append("--ephemeral")
         if output_file is not None:
             cmd.extend(["-o", str(output_file)])
+        for img in opts.image_paths:
+            cmd.extend(["-i", str(img)])
         cmd.append(opts.prompt)
         return cmd
 

@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 import shutil
 import subprocess
 import time
-from typing import Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
 
 from core.registry import register_platform
 from core.types import IncomingEvent, PlatformAdapter
@@ -94,6 +96,48 @@ def extract_feishu_text(msg: dict) -> str:
     return f"[{msg_type}] {str(raw_content)[:200]}".strip()
 
 
+_IMG_KEY_RE = re.compile(r"\b(img_[A-Za-z0-9_-]{8,})\b")
+
+
+def extract_feishu_image_keys(msg: dict) -> List[str]:
+    """Extract all Feishu image_key values from image, post (rich text), or pre-rendered lark-cli payloads."""
+    keys: List[str] = []
+
+    def _add(k: object) -> None:
+        s = str(k or "").strip()
+        if s and s not in keys:
+            keys.append(s)
+
+    msg_type = msg.get("msg_type", "text")
+    body = msg.get("body") or {}
+    has_top_content = "content" in msg and msg.get("content") is not None
+    raw_content = body.get("content") if "content" in body else (msg.get("content", "") if has_top_content else "")
+
+    parsed: dict = {}
+    if isinstance(raw_content, dict):
+        parsed = raw_content
+    elif isinstance(raw_content, str):
+        stripped = raw_content.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                obj = json.loads(stripped)
+                if isinstance(obj, dict):
+                    parsed = obj
+            except json.JSONDecodeError:
+                pass
+        for m in _IMG_KEY_RE.findall(stripped):
+            _add(m)
+
+    if msg_type == "image" and parsed.get("image_key"):
+        _add(parsed.get("image_key"))
+    elif msg_type == "post":
+        for para in parsed.get("content", []) or []:
+            for el in (para or []):
+                if isinstance(el, dict) and el.get("tag") == "img" and el.get("image_key"):
+                    _add(el.get("image_key"))
+    return keys
+
+
 def coalesce_burst_events(events: List[IncomingEvent], window_sec: int = 15) -> List[IncomingEvent]:
     """Merge rapid consecutive messages from the same sender in the same chat/thread."""
     if not events:
@@ -111,6 +155,9 @@ def coalesce_burst_events(events: List[IncomingEvent], window_sec: int = 15) -> 
             )
             if same_bucket and abs(ts - prev_ts) <= window_sec:
                 prev.text = f"{prev.text}\n{ev.text}".strip()
+                for att in ev.attachments:
+                    if att not in prev.attachments:
+                        prev.attachments.append(att)
                 prev.raw["create_time_sec"] = max(ts, prev_ts)
                 continue
         merged.append(ev)
@@ -131,6 +178,7 @@ class FeishuUserPlatform(PlatformAdapter):
         poll_interval_sec: int = 30,
         dry_run: bool = False,
         owner_notify_as: str = "bot",
+        media_dir: Optional[Path] = None,
     ) -> None:
         self.identity = identity
         self.owner_name = owner_name
@@ -141,8 +189,61 @@ class FeishuUserPlatform(PlatformAdapter):
         self.poll_interval_sec = poll_interval_sec
         self.dry_run = dry_run
         self.owner_notify_as = owner_notify_as
+        self.media_dir = (media_dir or Path("/tmp/agent-hub-media")).expanduser()
         self.lark_bin = shutil.which("lark-cli") or "lark-cli"
         self._last_group_scan_ts: float = 0.0
+
+    def download_message_image(self, message_id: str, image_key: str) -> Optional[Path]:
+        """Download a Feishu image resource via `lark-cli im +messages-resources-download` into `media_dir`."""
+        safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", image_key)
+        if self.dry_run:
+            return self.media_dir / f"{safe_key}.png"
+
+        self.media_dir.mkdir(parents=True, exist_ok=True)
+        # Reuse cached download if already present
+        for existing in self.media_dir.glob(f"{safe_key}.*"):
+            if existing.is_file() and existing.stat().st_size > 0:
+                return existing
+
+        identities = [self.identity]
+        if self.owner_notify_as and self.owner_notify_as not in identities:
+            identities.append(self.owner_notify_as)
+
+        for ident in identities:
+            cmd = [
+                self.lark_bin,
+                "im",
+                "+messages-resources-download",
+                "--as",
+                ident,
+                "--message-id",
+                message_id,
+                "--file-key",
+                image_key,
+                "--type",
+                "image",
+                "--output",
+                safe_key,
+                "--format",
+                "json",
+            ]
+            proc = subprocess.run(cmd, cwd=str(self.media_dir), capture_output=True, text=True, check=False)
+            if proc.returncode == 0:
+                try:
+                    payload = json.loads(proc.stdout or "{}")
+                    saved = (payload.get("data") or {}).get("saved_path") or payload.get("saved_path")
+                    if saved:
+                        p = Path(str(saved))
+                        if not p.is_absolute():
+                            p = (self.media_dir / p).resolve()
+                        if p.is_file():
+                            return p
+                except json.JSONDecodeError:
+                    pass
+                for cand in self.media_dir.glob(f"{safe_key}*"):
+                    if cand.is_file() and cand.stat().st_size > 0:
+                        return cand
+        return None
 
     def list_bot_chats(self) -> List[dict]:
         """List all group chats where the Feishu bot identity is a member (read-only)."""
@@ -213,6 +314,9 @@ class FeishuUserPlatform(PlatformAdapter):
                 recent_lines.append(f"[{t_str}] {s_name}: {body_preview}")
         recent_context = "\n".join(recent_lines)
 
+        # Track recent image messages per sender in this chat so "send image then @bot" works seamlessly
+        recent_sender_images: Dict[str, List[Tuple[int, str, str]]] = {}
+
         for msg in items:
             if msg.get("deleted") is True:
                 continue
@@ -223,6 +327,15 @@ class FeishuUserPlatform(PlatformAdapter):
             # Skip bot/app-sent messages in owner control chat and open bot groups to prevent self-loops / bot wars
             if (chat_id == self.owner_chat_id or chat_type == "open_group") and sender_obj.get("sender_type") == "app":
                 continue
+
+            ts_sec = parse_feishu_timestamp(msg.get("create_time"))
+            sender_key = str(sender_obj.get("id") or sender_obj.get("name") or "unknown")
+            msg_img_keys = extract_feishu_image_keys(msg)
+            if msg_img_keys:
+                bucket = recent_sender_images.setdefault(sender_key, [])
+                for k in msg_img_keys:
+                    bucket.append((ts_sec, mid, k))
+
             text = extract_feishu_text(msg)
             mentions = msg.get("mentions") or []
             # In open bot groups, ANY member mentioning @bot_name can operate the bot directly
@@ -241,8 +354,26 @@ class FeishuUserPlatform(PlatformAdapter):
                 if not mentioned:
                     continue
 
-            ts_sec = parse_feishu_timestamp(msg.get("create_time"))
-            sender = (msg.get("sender") or {}).get("name") or (msg.get("sender") or {}).get("id") or "unknown"
+            # Collect image refs from this message, or from the same sender's recent image(s) within 120s
+            img_refs: List[Tuple[str, str]] = [(mid, k) for k in msg_img_keys]
+            if not img_refs and sender_key in recent_sender_images:
+                for img_ts, img_mid, img_key in reversed(recent_sender_images[sender_key]):
+                    if ts_sec == 0 or img_ts == 0 or abs(ts_sec - img_ts) <= 120:
+                        if (img_mid, img_key) not in img_refs:
+                            img_refs.append((img_mid, img_key))
+                    if len(img_refs) >= 4:
+                        break
+                img_refs.reverse()
+
+            downloaded_paths: List[str] = []
+            for img_mid, img_key in img_refs[:4]:
+                local_path = self.download_message_image(img_mid, img_key)
+                if local_path is not None:
+                    p_str = str(local_path)
+                    if p_str not in downloaded_paths:
+                        downloaded_paths.append(p_str)
+
+            sender = sender_obj.get("name") or sender_obj.get("id") or "unknown"
             thread_id = msg.get("thread_id") or msg.get("root_id") or None
             events.append(
                 IncomingEvent(
@@ -254,6 +385,7 @@ class FeishuUserPlatform(PlatformAdapter):
                     text=text,
                     thread_id=str(thread_id) if thread_id else None,
                     quoted_text=recent_context or None,
+                    attachments=downloaded_paths,
                     raw={"create_time_sec": ts_sec, "msg_type": msg.get("msg_type", "text")},
                 )
             )

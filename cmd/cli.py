@@ -344,6 +344,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             bot_name=cfg.feishu.bot_name,
             poll_interval_sec=cfg.feishu.poll_interval_sec,
             dry_run=args.dry_run,
+            media_dir=cfg.root / "media",
         )
         engine = HubEngine(cfg, plat, dry_run=args.dry_run, auto_diagnose_group=True)
         plat.start(engine.handle_event, once=args.once, on_bot_chats=engine.sync_discovered_bot_chats)

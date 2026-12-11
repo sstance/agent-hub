@@ -42,7 +42,11 @@ class ClaudeCodeAdapter(AgentAdapter):
 
     def build_command(self, opts: AgentRunOptions) -> List[str]:
         binary = shutil.which("claude") or "claude"
-        cmd = [binary, "-p", opts.prompt, "--output-format", "text"]
+        prompt = opts.prompt
+        if opts.image_paths:
+            paths_str = "\n".join(f"- {p}" for p in opts.image_paths)
+            prompt = f"{prompt}\n\n[Attached local images — inspect with Read tool]\n{paths_str}"
+        cmd = [binary, "-p", prompt, "--output-format", "text"]
         if opts.ephemeral:
             cmd.append("--no-session-persistence")
         return cmd

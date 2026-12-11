@@ -270,6 +270,63 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertIn("--message-id", reply_cmd)
         self.assertNotIn("--reply-to", reply_cmd)
 
+    def test_feishu_image_extraction_linking_and_codex_vision_flag(self) -> None:
+        from agents.codex import CodexAdapter
+        from channels.feishu_user import extract_feishu_image_keys
+        from core.types import AgentRunOptions
+
+        self.assertEqual(
+            extract_feishu_image_keys({"msg_type": "image", "content": '{"image_key":"img_v3_abc12345"}'}),
+            ["img_v3_abc12345"],
+        )
+        self.assertEqual(
+            extract_feishu_image_keys({"msg_type": "post", "content": "看下截图 ![image](img_v3_post9999)"}),
+            ["img_v3_post9999"],
+        )
+
+        # In open_group: user sends an image first, then "@DemoBot 看看图" within 120s -> auto-attached
+        plat = FeishuUserPlatform(
+            owner_name="Alex",
+            bot_name="DemoBot",
+            open_chats=["oc_open"],
+            dry_run=True,
+            media_dir=self.root / "media",
+        )
+        items = [
+            {
+                "message_id": "om_img_1",
+                "msg_type": "image",
+                "create_time": "1700000100000",
+                "content": '{"image_key":"img_v3_snap1111"}',
+                "sender": {"id": "ou_u1", "sender_type": "user", "name": "Bob"},
+            },
+            {
+                "message_id": "om_ask_1",
+                "msg_type": "text",
+                "create_time": "1700000130000",
+                "content": "@DemoBot 看看上面这张报错截图",
+                "mentions": [{"name": "DemoBot"}],
+                "sender": {"id": "ou_u1", "sender_type": "user", "name": "Bob"},
+            },
+        ]
+        norm = plat.normalize_messages("oc_open", "open_group", items)
+        self.assertEqual(len(norm), 1)
+        self.assertEqual(len(norm[0].attachments), 1)
+        self.assertIn("img_v3_snap1111", norm[0].attachments[0])
+
+        # Verify CodexAdapter passes `-i <image_path>` natively
+        adapter = CodexAdapter(primary_home=self.root / "no_codex")
+        opts = AgentRunOptions(
+            cwd=self.root,
+            prompt="Analyze screenshot",
+            isolated_home=self.root / "iso",
+            ephemeral=True,
+            image_paths=[Path(norm[0].attachments[0])],
+        )
+        cmd = adapter.build_command(opts)
+        self.assertIn("-i", cmd)
+        self.assertIn(norm[0].attachments[0], cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

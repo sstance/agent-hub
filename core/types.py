@@ -65,6 +65,7 @@ class AgentRunOptions:
     isolated_home: Path
     ephemeral: bool = False
     extra_env: Dict[str, str] = field(default_factory=dict)
+    image_paths: List[Path] = field(default_factory=list)
     timeout_sec: int = 600
     dry_run: bool = False
 

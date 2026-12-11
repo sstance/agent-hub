@@ -75,11 +75,20 @@ class HubEngine:
         self.brain = MasterBrain(cfg)
         self.state = HubStateStore(cfg.state_db_path)
 
+    def _event_image_paths(self, event: IncomingEvent) -> List[Path]:
+        paths: List[Path] = []
+        for att in event.attachments or []:
+            p = Path(str(att))
+            if self.dry_run or p.is_file():
+                paths.append(p)
+        return paths
+
     def handle_event(self, event: IncomingEvent) -> Optional[str]:
         """Process one normalized incoming event. Returns a summary string if acted upon, else None."""
         if self.state.is_processed(event.message_id):
             return None
         self.state.mark_processed(event.message_id, event.chat_id)
+        has_images = bool(self._event_image_paths(event))
 
         # 1. Owner control chat (Master Brain direct P2P / CLI): direct conversation, no #T001 friction
         if self._is_owner_control_chat(event):
@@ -88,7 +97,7 @@ class HubEngine:
                 self.platform.send_to_owner("主脑回执", cmd_reply)
                 return cmd_reply
 
-            if is_greeting_message(event.text):
+            if not has_images and is_greeting_message(event.text):
                 bots_lines = "\n".join(
                     f"- **`{b.id}`**（{b.name}）" for b in sorted(self.cfg.bots.values(), key=lambda x: x.id)
                 ) or "- （暂未注册项目 Bot）"
@@ -103,7 +112,7 @@ class HubEngine:
                 self.platform.send_to_owner("agent-hub · 主脑在线", welcome)
                 return welcome
 
-            if is_noise_message(event.text):
+            if not has_images and is_noise_message(event.text):
                 return None
 
             return self._handle_owner_direct_request(event)
@@ -113,7 +122,7 @@ class HubEngine:
             return self._handle_open_group_request(event)
 
         # 2. Drop trivial acknowledgments / noise in external chats
-        if is_noise_message(event.text):
+        if not has_images and is_noise_message(event.text):
             return None
 
         # 3. Route to an isolated project bot
@@ -148,7 +157,13 @@ class HubEngine:
                 "2. 若需改代码，给出具体修改建议；\n"
                 "3. 最后附一段简短得体的【拟回群草稿】，供负责人确认后发回原群。"
             )
-            res = self.brain.run_bot_task(spec.id, diag_prompt, ephemeral=True, dry_run=self.dry_run)
+            res = self.brain.run_bot_task(
+                spec.id,
+                diag_prompt,
+                ephemeral=True,
+                dry_run=self.dry_run,
+                image_paths=self._event_image_paths(event),
+            )
             if res.ok:
                 draft = (res.stdout or "(无文本输出)").strip()
                 self.state.update_task(rec.task_id, status="awaiting_delivery", draft_reply=draft)
@@ -271,7 +286,10 @@ class HubEngine:
 
     def _handle_open_group_request(self, event: IncomingEvent) -> Optional[str]:
         """Allow any member in an allowlisted open group to interact with the bot directly."""
+        img_paths = self._event_image_paths(event)
         cleaned = re.sub(r"@\S+", "", event.text).strip()
+        if not cleaned and img_paths:
+            cleaned = "请查看并分析这张图片。"
         if not cleaned:
             return None
 
@@ -306,18 +324,31 @@ class HubEngine:
         self.state.append_chat_turn(event.chat_id, "user", f"[{event.sender_name}] {cleaned}")
 
         spec, _, _ = self.brain.route_event(event)
+        img_hint = f"（含 {len(img_paths)} 张图片）" if img_paths else ""
         status_mid = _post(
             "⏳ 思考中…" if not spec else f"⏳ 正在处理 · {spec.id}",
-            f"已收到 **{event.sender_name}** 的消息，正在调用 AI 处理，请稍候…",
+            f"已收到 **{event.sender_name}** 的消息{img_hint}，正在调用 AI 处理，请稍候…",
             template="orange",
             reply_to=event.message_id,
         )
 
         if spec:
-            res = self.brain.run_bot_task(spec.id, cleaned, ephemeral=True, dry_run=self.dry_run, history_text=history_text)
+            res = self.brain.run_bot_task(
+                spec.id,
+                cleaned,
+                ephemeral=True,
+                dry_run=self.dry_run,
+                history_text=history_text,
+                image_paths=img_paths,
+            )
             title_ok = f"agent-hub · {spec.name}"
         else:
-            res = self.brain.run_master_chat(cleaned, dry_run=self.dry_run, history_text=history_text)
+            res = self.brain.run_master_chat(
+                cleaned,
+                dry_run=self.dry_run,
+                history_text=history_text,
+                image_paths=img_paths,
+            )
             title_ok = "agent-hub · AI 助理"
 
         if res.ok:
@@ -332,6 +363,8 @@ class HubEngine:
 
     def _handle_owner_direct_request(self, event: IncomingEvent) -> str:
         """Handle direct owner prompts in Master Brain P2P with multi-turn context & live status card."""
+        img_paths = self._event_image_paths(event)
+        img_hint = f"（含 {len(img_paths)} 张图片）" if img_paths else ""
         history_text = self.state.format_recent_history(event.chat_id, limit=10)
         self.state.append_chat_turn(event.chat_id, "user", event.text)
 
@@ -339,7 +372,7 @@ class HubEngine:
         if spec:
             status_mid = self._send_status_card(
                 f"⏳ 正在执行 · {spec.id}",
-                f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}），正在独立环境中干活，请稍候…",
+                f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}）{img_hint}，正在独立环境中干活，请稍候…",
             )
             res = self.brain.run_bot_task(
                 spec.id,
@@ -347,6 +380,7 @@ class HubEngine:
                 ephemeral=True,
                 dry_run=self.dry_run,
                 history_text=history_text,
+                image_paths=img_paths,
             )
             if res.ok:
                 out = (res.stdout or "(无文本输出)").strip()
@@ -363,9 +397,14 @@ class HubEngine:
         # General / cross-project conversation: instant "thinking" status card -> update in-place with real AI reply
         status_mid = self._send_status_card(
             "⏳ agent-hub · 主脑思考中…",
-            "已收到你的消息，正在结合上下文调用隔离主脑模型处理，请稍候…",
+            f"已收到你的消息{img_hint}，正在结合上下文调用隔离主脑模型处理，请稍候…",
         )
-        res = self.brain.run_master_chat(event.text, dry_run=self.dry_run, history_text=history_text)
+        res = self.brain.run_master_chat(
+            event.text,
+            dry_run=self.dry_run,
+            history_text=history_text,
+            image_paths=img_paths,
+        )
         if res.ok:
             body = (res.stdout or "(无回复)").strip()[:2800]
             self.state.append_chat_turn(event.chat_id, "assistant", body[:2000])
