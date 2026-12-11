@@ -126,6 +126,8 @@ class FeishuUserPlatform(PlatformAdapter):
         owner_name: str = "",
         owner_chat_id: str = "",
         watch_chats: Optional[List[str]] = None,
+        open_chats: Optional[List[str]] = None,
+        bot_name: str = "",
         poll_interval_sec: int = 30,
         dry_run: bool = False,
         owner_notify_as: str = "bot",
@@ -134,6 +136,8 @@ class FeishuUserPlatform(PlatformAdapter):
         self.owner_name = owner_name
         self.owner_chat_id = owner_chat_id
         self.watch_chats = watch_chats or []
+        self.open_chats = open_chats or []
+        self.bot_name = bot_name
         self.poll_interval_sec = poll_interval_sec
         self.dry_run = dry_run
         self.owner_notify_as = owner_notify_as
@@ -179,13 +183,21 @@ class FeishuUserPlatform(PlatformAdapter):
             if not mid:
                 continue
             sender_obj = msg.get("sender") or {}
-            # In owner control chat, skip bot/app-sent notifications to prevent self-trigger loops
-            if chat_id == self.owner_chat_id and sender_obj.get("sender_type") == "app":
+            # Skip bot/app-sent messages in owner control chat and open bot groups to prevent self-loops / bot wars
+            if (chat_id == self.owner_chat_id or chat_type == "open_group") and sender_obj.get("sender_type") == "app":
                 continue
             text = extract_feishu_text(msg)
             mentions = msg.get("mentions") or []
-            # In group chats, require mentioning owner_name if configured (skip irrelevant chatter)
-            if chat_type == "group" and self.owner_name and chat_id != self.owner_chat_id:
+            # In open bot groups, ANY member mentioning @bot_name can operate the bot directly
+            if chat_type == "open_group":
+                if self.bot_name:
+                    mentioned_bot = any(self.bot_name in str(m.get("name", "")) for m in mentions) or (
+                        f"@{self.bot_name}" in text
+                    )
+                    if not mentioned_bot:
+                        continue
+            # In standard watched business groups, require mentioning owner_name if configured
+            elif chat_type == "group" and self.owner_name and chat_id != self.owner_chat_id:
                 mentioned = any(self.owner_name in str(m.get("name", "")) for m in mentions) or (
                     f"@{self.owner_name}" in text
                 )
@@ -221,6 +233,8 @@ class FeishuUserPlatform(PlatformAdapter):
         end_iso = now.isoformat(timespec="seconds")
 
         targets: Dict[str, str] = {cid: "group" for cid in self.watch_chats}
+        for cid in self.open_chats:
+            targets[cid] = "open_group"
         if self.owner_chat_id:
             targets[self.owner_chat_id] = "p2p"
 
@@ -235,7 +249,7 @@ class FeishuUserPlatform(PlatformAdapter):
 
     def start(self, on_event: Callable[[IncomingEvent], Optional[str]], once: bool = False) -> None:
         print(
-            f"[feishu-user] Polling {len(self.watch_chats)} group(s) + owner chat every {self.poll_interval_sec}s "
+            f"[feishu-user] Polling {len(self.watch_chats)} group(s) + {len(self.open_chats)} open-bot group(s) + owner chat every {self.poll_interval_sec}s "
             f"(identity={self.identity}, dry_run={self.dry_run})"
         )
         while True:
@@ -313,6 +327,33 @@ class FeishuUserPlatform(PlatformAdapter):
 
     def send_card(self, chat_id: str, card: dict) -> Optional[str]:
         return self._send_via_lark_cli(chat_id, "", card_json=json.dumps(card, ensure_ascii=False))
+
+    def send_group_card(
+        self,
+        chat_id: str,
+        title: str,
+        body: str,
+        template: str = "blue",
+        reply_to: Optional[str] = None,
+    ) -> Optional[str]:
+        """Send an interactive card to an open bot group as the bot identity."""
+        card = {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": template,
+            },
+            "elements": [
+                {"tag": "markdown", "content": body},
+            ],
+        }
+        return self._send_via_lark_cli(
+            chat_id,
+            "",
+            reply_to=reply_to,
+            card_json=json.dumps(card, ensure_ascii=False),
+            identity_override=self.owner_notify_as,
+        )
 
     def send_to_owner(self, title: str, body: str, template: str = "blue") -> Optional[str]:
         card = {

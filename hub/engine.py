@@ -106,6 +106,10 @@ class HubEngine:
 
             return self._handle_owner_direct_request(event)
 
+        # 1b. Open bot group: ANY group member mentioning @bot can operate it directly in-group
+        if event.chat_type == "open_group" or event.chat_id in self.cfg.feishu.open_chats:
+            return self._handle_open_group_request(event)
+
         # 2. Drop trivial acknowledgments / noise in external chats
         if is_noise_message(event.text):
             return None
@@ -259,6 +263,64 @@ class HubEngine:
         except TypeError:
             self.platform.send_to_owner(title, body)
             return None
+
+    def _handle_open_group_request(self, event: IncomingEvent) -> Optional[str]:
+        """Allow any member in an allowlisted open group to interact with the bot directly."""
+        cleaned = re.sub(r"@\S+", "", event.text).strip()
+        if not cleaned:
+            return None
+
+        send_card = getattr(self.platform, "send_group_card", None)
+        updater = getattr(self.platform, "update_owner_card", None)
+
+        def _post(title: str, body: str, template: str = "blue", reply_to: Optional[str] = None) -> Optional[str]:
+            if callable(send_card):
+                return send_card(event.chat_id, title, body, template=template, reply_to=reply_to)
+            self.platform.reply(event, f"【{title}】\n{body}")
+            return None
+
+        def _finish(mid: Optional[str], title: str, body: str, template: str = "blue") -> None:
+            if mid and callable(updater):
+                try:
+                    if updater(mid, title, body, template=template):
+                        return
+                except Exception:
+                    pass
+            _post(title, body, template=template, reply_to=event.message_id)
+
+        if cleaned.lower() in {"/new", "新对话", "清空上下文", "reset"}:
+            n = self.state.clear_chat_history(event.chat_id)
+            msg = f"已为本群开启新对话（清理了 {n} 条上下文）。"
+            _post("agent-hub", msg, template="blue", reply_to=event.message_id)
+            return msg
+
+        history_text = self.state.format_recent_history(event.chat_id, limit=10)
+        self.state.append_chat_turn(event.chat_id, "user", f"[{event.sender_name}] {cleaned}")
+
+        spec, _, _ = self.brain.route_event(event)
+        status_mid = _post(
+            "⏳ 思考中…" if not spec else f"⏳ 正在处理 · {spec.id}",
+            f"已收到 **{event.sender_name}** 的消息，正在调用 AI 处理，请稍候…",
+            template="orange",
+            reply_to=event.message_id,
+        )
+
+        if spec:
+            res = self.brain.run_bot_task(spec.id, cleaned, ephemeral=True, dry_run=self.dry_run, history_text=history_text)
+            title_ok = f"agent-hub · {spec.name}"
+        else:
+            res = self.brain.run_master_chat(cleaned, dry_run=self.dry_run, history_text=history_text)
+            title_ok = "agent-hub · AI 助理"
+
+        if res.ok:
+            body = (res.stdout or "(无回复)").strip()[:2800]
+            self.state.append_chat_turn(event.chat_id, "assistant", body[:2000])
+            _finish(status_mid, title_ok, body, template="blue")
+            return body
+        err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
+        fail_body = f"处理失败：\n```\n{err[:1000]}\n```"
+        _finish(status_mid, "❌ 处理异常", fail_body, template="red")
+        return fail_body
 
     def _handle_owner_direct_request(self, event: IncomingEvent) -> str:
         """Handle direct owner prompts in Master Brain P2P with multi-turn context & live status card."""

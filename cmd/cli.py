@@ -321,6 +321,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             owner_name=cfg.feishu.owner_name,
             owner_chat_id=cfg.feishu.owner_chat_id,
             watch_chats=merged_chats,
+            open_chats=cfg.feishu.open_chats,
+            bot_name=cfg.feishu.bot_name,
             poll_interval_sec=cfg.feishu.poll_interval_sec,
             dry_run=args.dry_run,
         )

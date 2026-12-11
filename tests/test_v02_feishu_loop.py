@@ -136,6 +136,29 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertEqual(len(self.plat.group_replies), 1)
         self.assertEqual(self.plat.group_replies[0][2], "收到，已定位原因，10分钟内修好")
 
+    def test_open_group_all_members_can_operate_bot(self) -> None:
+        plat = FeishuUserPlatform(
+            owner_name="Alex",
+            owner_chat_id="oc_owner_dm",
+            open_chats=["oc_open_team"],
+            bot_name="DemoBot",
+        )
+        items = [
+            {"message_id": "o1", "msg_type": "text", "create_time": "2026-12-11 17:20", "content": "普通闲聊", "sender": {"sender_type": "user", "name": "Alice"}},
+            {"message_id": "o2", "msg_type": "interactive", "create_time": "2026-12-11 17:20", "content": "@DemoBot 卡片", "sender": {"sender_type": "app", "name": "OtherBot"}},
+            {"message_id": "o3", "msg_type": "text", "create_time": "2026-12-11 17:21", "content": "@DemoBot 帮我查一下今天状态", "mentions": [{"name": "DemoBot"}], "sender": {"sender_type": "user", "name": "Bob"}},
+        ]
+        norm = plat.normalize_messages("oc_open_team", "open_group", items)
+        self.assertEqual(len(norm), 1)
+        self.assertEqual(norm[0].message_id, "o3")
+        self.assertEqual(norm[0].sender_name, "Bob")
+
+        # Any member in open_group gets a direct reply in-group without waiting for owner approval
+        out = self.engine.handle_event(norm[0])
+        self.assertIsNotNone(out)
+        self.assertGreaterEqual(len(self.plat.group_replies), 1)
+        self.assertEqual(self.plat.group_replies[0][0], "oc_open_team")
+
     def test_feishu_payload_parsing_and_burst_coalescing(self) -> None:
         self.assertEqual(
             extract_feishu_text({"msg_type": "text", "body": {"content": '{"text":"hello world"}'}}),
