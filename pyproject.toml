@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-hub"
-version = "0.1.0"
+version = "0.3.0"
 description = "Hub-and-Spoke multi-project Bot orchestrator with isolated memories, ask-master context pruning, zero-clutter Codex/Antigravity isolation, and mobile Feishu workflow."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -15,4 +15,4 @@ dependencies = []
 agent-hub = "cmd.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agents*", "channels*", "cmd*", "config*", "core*", "daemon*", "hub*", "memory*", "scheduler*"]
+include = ["agents*", "channels*", "cmd*", "config*", "core*", "daemon*", "hub*", "mcp*", "memory*", "scheduler*"]

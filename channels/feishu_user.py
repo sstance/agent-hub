@@ -20,11 +20,40 @@ from core.registry import register_platform
 from core.types import IncomingEvent, PlatformAdapter
 
 
+def parse_feishu_timestamp(raw_ts: object) -> int:
+    """Parse Feishu create_time from epoch s/ms or lark-cli formatted datetime strings."""
+    text = str(raw_ts or "").strip()
+    if not text:
+        return 0
+    if text.isdigit():
+        return int(text[:10]) if len(text) >= 10 else int(text)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            dt = _dt.datetime.strptime(text, fmt)
+            return int(dt.timestamp())
+        except ValueError:
+            continue
+    try:
+        dt = _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return int(dt.timestamp())
+    except ValueError:
+        return 0
+
+
 def extract_feishu_text(msg: dict) -> str:
-    """Extract readable text from a Feishu message payload (text / post / image / merge_forward)."""
+    """Extract readable text from either lark-cli (+chat-messages-list) or raw OpenAPI payloads."""
     msg_type = msg.get("msg_type", "text")
     body = msg.get("body") or {}
-    raw_content = body.get("content", "")
+    has_top_content = "content" in msg and msg.get("content") is not None
+    raw_content = body.get("content") if "content" in body else (msg.get("content", "") if has_top_content else "")
+
+    # lark-cli +chat-messages-list pre-renders post/interactive/text into top-level `content`
+    if isinstance(raw_content, str):
+        stripped = raw_content.strip()
+        if stripped and not (stripped.startswith("{") and stripped.endswith("}")):
+            if msg_type == "merge_forward" and not stripped:
+                return "[合并转发聊天记录]"
+            return stripped
 
     if isinstance(raw_content, dict):
         parsed = raw_content
@@ -134,11 +163,16 @@ class FeishuUserPlatform(PlatformAdapter):
         if proc.returncode != 0:
             raise RuntimeError(f"lark-cli failed ({proc.returncode}): {proc.stderr.strip()}")
         payload = json.loads(proc.stdout or "{}")
-        return payload.get("data", {}).get("items", [])
+        data = payload.get("data") or {}
+        if isinstance(data.get("messages"), list):
+            return data["messages"]
+        return data.get("items", [])
 
     def normalize_messages(self, chat_id: str, chat_type: str, items: List[dict]) -> List[IncomingEvent]:
         events: List[IncomingEvent] = []
         for msg in items:
+            if msg.get("deleted") is True:
+                continue
             mid = str(msg.get("message_id", "")).strip()
             if not mid:
                 continue
@@ -152,8 +186,7 @@ class FeishuUserPlatform(PlatformAdapter):
                 if not mentioned:
                     continue
 
-            raw_ts = str(msg.get("create_time", "0"))
-            ts_sec = int(raw_ts[:10]) if raw_ts.isdigit() and len(raw_ts) >= 10 else 0
+            ts_sec = parse_feishu_timestamp(msg.get("create_time"))
             sender = (msg.get("sender") or {}).get("name") or (msg.get("sender") or {}).get("id") or "unknown"
             thread_id = msg.get("thread_id") or msg.get("root_id") or None
             events.append(
@@ -208,26 +241,57 @@ class FeishuUserPlatform(PlatformAdapter):
                 break
             time.sleep(self.poll_interval_sec)
 
-    def _send_via_lark_cli(self, chat_id: str, text: str, reply_to: Optional[str] = None) -> None:
-        if self.dry_run or not chat_id:
-            print(f"[feishu-user dry-run -> {chat_id or 'owner'}]\n{text}\n")
-            return
-        cmd = [
-            self.lark_bin,
-            "im",
-            "+messages-send",
-            "--as",
-            self.identity,
-            "--chat-id",
-            chat_id,
-            "--text",
-            text,
-        ]
+    def _build_send_cmd(
+        self,
+        chat_id: str,
+        text: str,
+        reply_to: Optional[str] = None,
+        card_json: Optional[str] = None,
+    ) -> List[str]:
         if reply_to:
-            cmd.extend(["--reply-to", reply_to])
+            cmd = [
+                self.lark_bin,
+                "im",
+                "+messages-reply",
+                "--as",
+                self.identity,
+                "--message-id",
+                reply_to,
+            ]
+        else:
+            cmd = [
+                self.lark_bin,
+                "im",
+                "+messages-send",
+                "--as",
+                self.identity,
+                "--chat-id",
+                chat_id,
+            ]
+        if card_json is not None:
+            cmd.extend(["--msg-type", "interactive", "--content", card_json])
+        else:
+            cmd.extend(["--text", text])
+        return cmd
+
+    def _send_via_lark_cli(
+        self,
+        chat_id: str,
+        text: str,
+        reply_to: Optional[str] = None,
+        card_json: Optional[str] = None,
+    ) -> None:
+        if self.dry_run or (not chat_id and not reply_to):
+            preview = card_json if card_json is not None else text
+            print(f"[feishu-user dry-run -> {chat_id or reply_to or 'owner'}]\n{preview}\n")
+            return
+        cmd = self._build_send_cmd(chat_id, text, reply_to=reply_to, card_json=card_json)
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"lark-cli send failed ({proc.returncode}): {proc.stderr.strip()}")
+
+    def send_card(self, chat_id: str, card: dict) -> None:
+        self._send_via_lark_cli(chat_id, "", card_json=json.dumps(card, ensure_ascii=False))
 
     def send_to_owner(self, title: str, body: str) -> None:
         msg = f"【{title}】\n{body}"

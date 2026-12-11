@@ -14,6 +14,7 @@ import agents  # noqa: F401
 import channels  # noqa: F401
 
 from channels.cli_repl import CliReplPlatform
+from channels.feishu_bot import FeishuBotPlatform, build_morning_digest_card
 from channels.feishu_user import FeishuUserPlatform
 from config.loader import DEFAULT_WORKSPACE_DIR, init_workspace, load_workspace, register_bot
 from core.registry import list_agents, list_platforms
@@ -21,7 +22,9 @@ from daemon.launchd import render_launchd_plist
 from hub.engine import HubEngine
 from hub.master import MasterBrain
 from hub.state import HubStateStore
+from mcp.server import MasterMcpServer
 from memory.store import MemoryStore
+from scheduler.runner import MorningScheduler
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -100,6 +103,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_dren.add_argument("--label", default="io.agent-hub.daemon")
     p_dren.add_argument("--no-keep-awake", action="store_true")
 
+    # mcp (v0.3 native Stdio MCP server)
+    p_mcp = sub.add_parser("mcp", help="Run native Stdio MCP server exposing ask_master / list_bots / record_memory")
+    mcp_sub = p_mcp.add_subparsers(dest="mcp_cmd", required=True)
+    mcp_sub.add_parser("serve", help="Start JSON-RPC 2.0 MCP server over stdio")
+
+    # schedule (v0.3 Script-First morning scheduler & digest push)
+    p_sched = sub.add_parser("schedule", help="Run scheduled jobs with per-day idempotency and morning digest")
+    sched_sub = p_sched.add_subparsers(dest="sched_cmd", required=True)
+    p_srun = sched_sub.add_parser("run", help="Run all enabled scheduled jobs for a business date")
+    p_srun.add_argument("--date", dest="biz_date", default=None, help="Business date (YYYY-MM-DD)")
+    p_srun.add_argument("--force", action="store_true", help="Ignore per-day idempotency and re-run")
+    p_srun.add_argument("--notify", action="store_true", help="Push morning digest card to owner on Feishu")
+    p_srun.add_argument("--dry-run", action="store_true", help="Dry-run failure diagnostics and Feishu push")
+
     # doctor
     sub.add_parser("doctor", help="Inspect installed CLI harnesses, platforms, and workspace status")
 
@@ -123,7 +140,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("Registered platform adapters:", ", ".join(list_platforms()))
         for binary in ("codex", "agy", "claude", "lark-cli"):
             print(f"  {binary}: {shutil.which(binary) or 'not found'}")
-        print(f"Workspace ({ws}): {'initialized' if (ws / 'projects.json').exists() else 'not initialized'}")
+        try:
+            ws_status = "initialized" if (ws / "projects.json").exists() else "not initialized"
+        except OSError:
+            ws_status = "inaccessible (permission denied)"
+        print(f"Workspace ({ws}): {ws_status}")
         return 0
 
     if args.command == "daemon" and args.daemon_cmd == "render":
@@ -210,6 +231,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             engine = HubEngine(cfg, plat, dry_run=args.dry_run)
             print(engine.approve_task(args.task_id))
             return 0
+
+    if args.command == "mcp" and args.mcp_cmd == "serve":
+        MasterMcpServer(cfg).serve_stdio()
+        return 0
+
+    if args.command == "schedule" and args.sched_cmd == "run":
+        sched = MorningScheduler(cfg)
+        records = sched.run_all(
+            biz_date=args.biz_date,
+            force=args.force,
+            on_failure_diagnose=brain,
+            dry_run=args.dry_run,
+        )
+        digest = sched.format_morning_digest(records)
+        print(digest)
+        if args.notify:
+            has_failures = any(r.status == "failed" for r in records)
+            date_label = args.biz_date or (records[0].biz_date if records else "today")
+            bot_plat = FeishuBotPlatform(owner_chat_id=cfg.feishu.owner_chat_id, dry_run=args.dry_run)
+            card = build_morning_digest_card(date_label, digest, has_failures=has_failures)
+            bot_plat.send_card(cfg.feishu.owner_chat_id, card)
+        return 0
 
     if args.command == "serve":
         if args.platform == "cli":

@@ -27,7 +27,11 @@ class CodexAdapter(AgentAdapter):
         for shared_item in ("auth.json", "skills"):
             src = self.primary_home / shared_item
             dst = isolated_home / shared_item
-            if src.exists() and not dst.exists() and not dst.is_symlink():
+            try:
+                src_exists = src.exists()
+            except OSError:
+                continue
+            if src_exists and not dst.exists() and not dst.is_symlink():
                 try:
                     os.symlink(src, dst)
                 except OSError:

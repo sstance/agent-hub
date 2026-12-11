@@ -100,8 +100,37 @@ class MorningScheduler:
         self._record(rec)
         return rec
 
+    def run_all(
+        self,
+        biz_date: Optional[str] = None,
+        force: bool = False,
+        on_failure_diagnose: Optional[object] = None,
+        dry_run: bool = False,
+    ) -> List[JobRunRecord]:
+        """Run all configured schedule jobs with per-day idempotency; diagnose failures via isolated bot if requested."""
+        results: List[JobRunRecord] = []
+        for job in self.cfg.schedules:
+            if not getattr(job, "enabled", True):
+                continue
+            rec = self.run_job(job, biz_date=biz_date, force=force)
+            if rec.status == "failed" and job.on_failure == "invoke_bot" and on_failure_diagnose is not None:
+                diag = on_failure_diagnose.run_bot_task(
+                    job.bot_id,
+                    f"Scheduled job `{job.id}` failed on {rec.biz_date}. Error summary:\n{rec.summary}\nDiagnose root cause.",
+                    ephemeral=True,
+                    dry_run=dry_run,
+                )
+                diag_note = (diag.stdout or diag.stderr or "").strip()[:120]
+                if diag_note:
+                    rec.summary = f"{rec.summary} | Bot诊断: {diag_note}"
+            results.append(rec)
+        return results
+
     def format_morning_digest(self, records: List[JobRunRecord]) -> str:
         lines = [f"### 今日早间任务总览 ({_dt.date.today().isoformat()})", ""]
+        if not records:
+            lines.append("- （当前未配置启用的定时任务）")
+            return "\n".join(lines)
         for r in records:
             icon = "✅" if r.status == "succeeded" else ("⏭️" if r.status == "skipped_already_done" else "❌")
             lines.append(f"- {icon} **{r.bot_id} / {r.job_id}**：{r.status} — {r.summary}")

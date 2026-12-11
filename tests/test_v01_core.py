@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,11 @@ class TestAgentHubV01(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "ws"
         self.cfg = init_workspace(self.root, with_demo=True)
+        pjson = self.root / "projects.json"
+        data = json.loads(pjson.read_text(encoding="utf-8"))
+        data["codex_homes_root"] = str(Path(self.tmp.name) / "codex_homes")
+        pjson.write_text(json.dumps(data), encoding="utf-8")
+        self.cfg = load_workspace(self.root)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()

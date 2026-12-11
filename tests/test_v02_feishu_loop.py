@@ -10,7 +10,12 @@ from typing import List, Tuple
 
 import agents  # noqa: F401
 import channels  # noqa: F401
-from channels.feishu_user import FeishuUserPlatform, coalesce_burst_events, extract_feishu_text
+from channels.feishu_user import (
+    FeishuUserPlatform,
+    coalesce_burst_events,
+    extract_feishu_text,
+    parse_feishu_timestamp,
+)
 from config.loader import init_workspace, load_workspace, register_bot
 from core.types import IncomingEvent, PlatformAdapter
 from hub.engine import HubEngine, is_noise_message
@@ -45,9 +50,10 @@ class TestV02FeishuLoop(unittest.TestCase):
         register_bot(self.root, "alpha", "Alpha Analytics", p_alpha, keywords=["alpha", "metrics"], bound_chats=["oc_alpha"])
         register_bot(self.root, "beta", "Beta Billing", p_beta, keywords=["beta", "invoice"])
 
-        # Configure owner_chat_id in projects.json
+        # Configure owner_chat_id and isolated codex_homes_root in projects.json
         pjson = self.root / "projects.json"
         data = json.loads(pjson.read_text(encoding="utf-8"))
+        data["codex_homes_root"] = str(Path(self.tmp.name) / "codex_homes")
         data["feishu"]["owner_name"] = "Alex"
         data["feishu"]["owner_chat_id"] = "oc_owner_dm"
         data["feishu"]["watch_chats"] = ["oc_alpha"]
@@ -145,6 +151,39 @@ class TestV02FeishuLoop(unittest.TestCase):
         norm = plat.normalize_messages("oc_alpha", "group", items)
         self.assertEqual(len(norm), 1)
         self.assertEqual(norm[0].message_id, "g2")
+
+        # Real lark-cli v1.0.100 payload format: top-level `content`, formatted `create_time`, `deleted` flag
+        self.assertGreater(parse_feishu_timestamp("2026-12-09 00:40"), 0)
+        lark_cli_items = [
+            {
+                "message_id": "om_deleted",
+                "msg_type": "text",
+                "create_time": "2026-12-09 00:40",
+                "deleted": True,
+                "content": "@Alex 已撤回",
+                "mentions": [{"name": "Alex"}],
+            },
+            {
+                "message_id": "om_real_post",
+                "msg_type": "post",
+                "create_time": "2026-12-09 00:40",
+                "deleted": False,
+                "content": "**晚班通报**\n指标异常 @Alex",
+                "mentions": [{"id": "ou_1", "name": "Alex"}],
+                "sender": {"id": "ou_2", "name": "Bob"},
+            },
+        ]
+        norm2 = plat.normalize_messages("oc_alpha", "group", lark_cli_items)
+        self.assertEqual(len(norm2), 1)
+        self.assertEqual(norm2[0].message_id, "om_real_post")
+        self.assertIn("晚班通报", norm2[0].text)
+        self.assertGreater(norm2[0].raw["create_time_sec"], 0)
+
+        # Verify +messages-reply is used for replies (never nonexistent --reply-to)
+        reply_cmd = plat._build_send_cmd("oc_alpha", "done", reply_to="om_real_post")
+        self.assertIn("+messages-reply", reply_cmd)
+        self.assertIn("--message-id", reply_cmd)
+        self.assertNotIn("--reply-to", reply_cmd)
 
 
 if __name__ == "__main__":

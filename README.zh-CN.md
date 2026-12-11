@@ -39,4 +39,10 @@ python3 -m cmd.cli ask-master --from analytics --query "feishu verify"
 
 # 6. 预览隔离 Codex 执行计划（零污染 ~/.codex）
 python3 -m cmd.cli run analytics "检查今日报表任务" --ephemeral --dry-run
+
+# 7. 启动原生 Stdio MCP 服务（供 Codex / Claude Code 子 Bot 直接调用 ask_master）
+python3 -m cmd.cli --workspace ~/.agent-hub mcp serve
+
+# 8. 运行早间定时任务并预览晨报卡片推送
+python3 -m cmd.cli --workspace ~/.agent-hub schedule run --notify --dry-run
 ```
