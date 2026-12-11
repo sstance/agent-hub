@@ -176,6 +176,19 @@ class FeishuUserPlatform(PlatformAdapter):
 
     def normalize_messages(self, chat_id: str, chat_type: str, items: List[dict]) -> List[IncomingEvent]:
         events: List[IncomingEvent] = []
+        # Build a lightweight snapshot of the last 10 non-deleted messages in THIS chat only
+        # so when a user @mentions the bot ("总结一下上面说的"), the bot sees recent group context.
+        recent_lines: List[str] = []
+        for m in items[-10:]:
+            if m.get("deleted") is True:
+                continue
+            s_name = (m.get("sender") or {}).get("name") or (m.get("sender") or {}).get("id") or "?"
+            t_str = str(m.get("create_time", ""))
+            body_preview = extract_feishu_text(m).replace("\n", " ")[:220]
+            if body_preview:
+                recent_lines.append(f"[{t_str}] {s_name}: {body_preview}")
+        recent_context = "\n".join(recent_lines)
+
         for msg in items:
             if msg.get("deleted") is True:
                 continue
@@ -216,6 +229,7 @@ class FeishuUserPlatform(PlatformAdapter):
                     sender_name=str(sender),
                     text=text,
                     thread_id=str(thread_id) if thread_id else None,
+                    quoted_text=recent_context or None,
                     raw={"create_time_sec": ts_sec, "msg_type": msg.get("msg_type", "text")},
                 )
             )

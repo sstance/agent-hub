@@ -295,6 +295,9 @@ class HubEngine:
             return msg
 
         history_text = self.state.format_recent_history(event.chat_id, limit=10)
+        if event.quoted_text:
+            group_ctx = f"[本群最新群聊记录（仅当前群）]\n{event.quoted_text}"
+            history_text = f"{history_text}\n\n{group_ctx}".strip() if history_text else group_ctx
         self.state.append_chat_turn(event.chat_id, "user", f"[{event.sender_name}] {cleaned}")
 
         spec, _, _ = self.brain.route_event(event)
