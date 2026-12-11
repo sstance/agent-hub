@@ -300,15 +300,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             engine = HubEngine(cfg, plat, dry_run=args.dry_run)
             plat.start(engine.handle_event, once=args.once)
             return 0
+        # Auto-merge explicit watch_chats + all bots' bound_chats so adding a project bot auto-watches its group
+        merged_chats = list(dict.fromkeys(
+            list(cfg.feishu.watch_chats)
+            + [cid for b in cfg.bots.values() for cid in b.bound_chats]
+        ))
         plat = FeishuUserPlatform(
             identity=cfg.feishu.identity,
             owner_name=cfg.feishu.owner_name,
             owner_chat_id=cfg.feishu.owner_chat_id,
-            watch_chats=cfg.feishu.watch_chats,
+            watch_chats=merged_chats,
             poll_interval_sec=cfg.feishu.poll_interval_sec,
             dry_run=args.dry_run,
         )
-        engine = HubEngine(cfg, plat, dry_run=args.dry_run)
+        engine = HubEngine(cfg, plat, dry_run=args.dry_run, auto_diagnose_group=True)
         plat.start(engine.handle_event, once=args.once)
         return 0
 

@@ -64,10 +64,12 @@ class HubEngine:
         cfg: WorkspaceConfig,
         platform: PlatformAdapter,
         dry_run: bool = False,
+        auto_diagnose_group: bool = False,
     ) -> None:
         self.cfg = cfg
         self.platform = platform
         self.dry_run = dry_run
+        self.auto_diagnose_group = auto_diagnose_group
         self.brain = MasterBrain(cfg)
         self.state = HubStateStore(cfg.state_db_path)
 
@@ -125,7 +127,44 @@ class HubEngine:
             status="pending_confirm",
         )
 
-        # 4. Human-in-the-Loop mobile approval prompt to owner (never auto-reply in group)
+        # 4. If auto_diagnose_group is enabled and a project bot matched: run read-only diagnosis immediately,
+        #    so the owner only confirms ONCE before sending back to the group.
+        if self.auto_diagnose_group and spec is not None:
+            status_mid = self._send_status_card(
+                f"⏳ 群需求自动排查中 #{rec.task_id} · {spec.id}",
+                f"来源：`{event.chat_id}` · {event.sender_name}\n内容：{event.text}\n\n正在隔离环境中做只读排查并拟定回群草稿，请稍候…",
+            )
+            self.state.update_task(rec.task_id, status="running")
+            diag_prompt = (
+                f"业务群（{event.chat_id}）成员 {event.sender_name} @了负责人，内容如下：\n{event.text}\n\n"
+                "请你仅做【只读排查与分析】（不要直接修改生产代码、不要写线上表）：\n"
+                "1. 简明给出根因定位或当前状态；\n"
+                "2. 若需改代码，给出具体修改建议；\n"
+                "3. 最后附一段简短得体的【拟回群草稿】，供负责人确认后发回原群。"
+            )
+            res = self.brain.run_bot_task(spec.id, diag_prompt, ephemeral=True, dry_run=self.dry_run)
+            if res.ok:
+                draft = (res.stdout or "(无文本输出)").strip()
+                self.state.update_task(rec.task_id, status="awaiting_delivery", draft_reply=draft)
+                card_body = (
+                    f"**任务编号**：`#{rec.task_id}` · 命中 **`{spec.id}`**（{spec.name}）\n"
+                    f"**来源**：`{event.chat_id}` · {event.sender_name}\n"
+                    f"**原消息**：{event.text}\n\n"
+                    f"--- 排查结果与回群草稿 ---\n{draft[:2200]}\n\n"
+                    f"**发群前确认（不会自动发群）：**\n"
+                    f"- 回 `确认 #{rec.task_id}` → 按上述内容发回原群\n"
+                    f"- 回 `回复 #{rec.task_id} <你改好的话>` → 用自定义文案以你身份发回原群\n"
+                    f"- 回 `取消 #{rec.task_id}` → 不发群，仅本地留存"
+                )
+                self._send_or_update_owner(status_mid, f"待确认发群 #{rec.task_id} · {spec.id}", card_body, template="green")
+                return card_body
+            err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
+            self.state.update_task(rec.task_id, status="failed", draft_reply=err)
+            fail_body = f"自动排查失败：\n```\n{err[:1000]}\n```\n可回 `确认 #{rec.task_id}` 重试或 `取消 #{rec.task_id}`。"
+            self._send_or_update_owner(status_mid, f"❌ 排查失败 #{rec.task_id}", fail_body, template="red")
+            return fail_body
+
+        # 5. Manual 2-step Human-in-the-Loop mobile approval prompt to owner (never auto-reply in group)
         candidates = ", ".join(sorted(self.cfg.bots.keys())) or "(无)"
         if spec:
             card_body = (
@@ -280,6 +319,26 @@ class HubEngine:
         if s.lower() in {"/new", "新对话", "清空上下文", "reset"}:
             cleared = self.state.clear_chat_history(chat_id) if chat_id else 0
             return f"已开启新对话（清理了 {cleared} 条历史上下文）。"
+        m_reply = re.match(r"^(?:回复|reply)\s+#?(T\d+)\s+(.+)$", s, re.I | re.S)
+        if m_reply:
+            tid = m_reply.group(1).upper()
+            custom_text = m_reply.group(2).strip()
+            rec = self.state.get_task(tid)
+            if not rec:
+                return f"未找到任务 #{tid}"
+            origin = IncomingEvent(
+                platform=rec.platform,
+                chat_id=rec.source_chat_id,
+                chat_type="group",
+                message_id=rec.source_message_id,
+                sender_name=rec.sender_name,
+                text=rec.raw_text,
+                thread_id=rec.thread_id,
+            )
+            self.platform.reply(origin, custom_text)
+            self.state.update_task(tid, status="delivered", draft_reply=custom_text)
+            return f"已按你的自定义文案回复原会话 `{rec.source_chat_id}`（任务 **#{tid}** 已完成）。"
+
         m_ok = re.match(r"^(?:确认|ok|approve)\s+#?(T\d+)$", s, re.I)
         if m_ok:
             return self.approve_task(m_ok.group(1))

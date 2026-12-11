@@ -120,6 +120,22 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.engine.handle_event(cn)
         self.assertEqual(self.engine.state.get_task("T001").status, "cancelled")
 
+    def test_auto_diagnose_group_and_custom_reply_command(self) -> None:
+        auto_engine = HubEngine(self.cfg, self.plat, dry_run=True, auto_diagnose_group=True)
+        ev = IncomingEvent("feishu-user", "oc_alpha", "group", "m_bug_1", "BizColleague", "@Alex 报表出bug了")
+        out = auto_engine.handle_event(ev)
+        self.assertIn("排查结果与回群草稿", out)
+        self.assertEqual(auto_engine.state.get_task("T001").status, "awaiting_delivery")
+        self.assertEqual(len(self.plat.group_replies), 0)  # NEVER auto-replies to group
+
+        # Owner edits wording and sends directly to original group in 1 step
+        custom_cmd = IncomingEvent("feishu-user", "oc_owner_dm", "p2p", "m_bug_reply", "Alex", "回复 #T001 收到，已定位原因，10分钟内修好")
+        r = auto_engine.handle_event(custom_cmd)
+        self.assertIn("自定义文案回复原会话", r)
+        self.assertEqual(auto_engine.state.get_task("T001").status, "delivered")
+        self.assertEqual(len(self.plat.group_replies), 1)
+        self.assertEqual(self.plat.group_replies[0][2], "收到，已定位原因，10分钟内修好")
+
     def test_feishu_payload_parsing_and_burst_coalescing(self) -> None:
         self.assertEqual(
             extract_feishu_text({"msg_type": "text", "body": {"content": '{"text":"hello world"}'}}),
