@@ -320,6 +320,10 @@ class MemoryStore:
         _collect("master/MEMORY.md", "master", self.bot_memory_path("master"))
         for tfile in sorted(self.bot_topics_dir("master").glob("*.md")) if self.bot_topics_dir("master").exists() else []:
             _collect(f"master/memory/{tfile.name}", "master", tfile)
+        daily_dir = self.cfg.master_dir / "daily"
+        if daily_dir.exists():
+            for dfile in sorted(daily_dir.glob("*.md")):
+                _collect(f"master/daily/{dfile.name}", "master", dfile)
 
         for bot_id in sorted(self.cfg.bots.keys()):
             _collect(f"bots/{bot_id}/MEMORY.md", bot_id, self.bot_memory_path(bot_id))

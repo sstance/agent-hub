@@ -153,6 +153,14 @@ class TestV03McpClaudeCards(unittest.TestCase):
         rep = brain.run_memory_upkeep(bot_id="alpha", dry_run=True)
         self.assertGreater(rep["fts_docs"], 0)
 
+        # 5. Daily visual recap card & archive generation
+        from scheduler.daily_recap import generate_daily_recap
+
+        recap = generate_daily_recap(self.cfg, target_date="2026-12-11", dry_run=True)
+        self.assertEqual(recap["card"]["header"]["template"], "indigo")
+        self.assertEqual(recap["card"]["elements"][0]["tag"], "column_set")
+        self.assertTrue(Path(recap["archive_path"]).exists())
+
     def test_feishu_bot_interactive_cards_and_callback_routing(self) -> None:
         self.assertIn("feishu-bot", list_platforms())
         card = build_approval_card("T001", "新任务待确认 #T001", "内容：检查指标", bot_id="alpha")
