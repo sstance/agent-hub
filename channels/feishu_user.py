@@ -289,11 +289,11 @@ class FeishuUserPlatform(PlatformAdapter):
         reply_to: Optional[str] = None,
         card_json: Optional[str] = None,
         identity_override: Optional[str] = None,
-    ) -> None:
+    ) -> Optional[str]:
         if self.dry_run or (not chat_id and not reply_to):
             preview = card_json if card_json is not None else text
             print(f"[feishu-user dry-run -> {chat_id or reply_to or 'owner'}]\n{preview}\n")
-            return
+            return None
         cmd = self._build_send_cmd(
             chat_id,
             text,
@@ -304,27 +304,63 @@ class FeishuUserPlatform(PlatformAdapter):
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"lark-cli send failed ({proc.returncode}): {proc.stderr.strip()}")
+        try:
+            payload = json.loads(proc.stdout or "{}")
+            data = payload.get("data") or {}
+            return str(data.get("message_id") or "") or None
+        except json.JSONDecodeError:
+            return None
 
-    def send_card(self, chat_id: str, card: dict) -> None:
-        self._send_via_lark_cli(chat_id, "", card_json=json.dumps(card, ensure_ascii=False))
+    def send_card(self, chat_id: str, card: dict) -> Optional[str]:
+        return self._send_via_lark_cli(chat_id, "", card_json=json.dumps(card, ensure_ascii=False))
 
-    def send_to_owner(self, title: str, body: str) -> None:
+    def send_to_owner(self, title: str, body: str, template: str = "blue") -> Optional[str]:
         card = {
             "config": {"wide_screen_mode": True},
             "header": {
                 "title": {"tag": "plain_text", "content": title},
-                "template": "blue",
+                "template": template,
             },
             "elements": [
                 {"tag": "markdown", "content": body},
             ],
         }
-        self._send_via_lark_cli(
+        return self._send_via_lark_cli(
             self.owner_chat_id,
             "",
             card_json=json.dumps(card, ensure_ascii=False),
             identity_override=self.owner_notify_as,
         )
+
+    def update_owner_card(self, message_id: str, title: str, body: str, template: str = "blue") -> bool:
+        """Update a previously sent interactive status card in-place via `lark-cli im messages patch`."""
+        if self.dry_run or not message_id:
+            return False
+        card = {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "template": template,
+            },
+            "elements": [
+                {"tag": "markdown", "content": body},
+            ],
+        }
+        data_json = json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)
+        cmd = [
+            self.lark_bin,
+            "im",
+            "messages",
+            "patch",
+            "--as",
+            self.owner_notify_as,
+            "--message-id",
+            message_id,
+            "--data",
+            data_json,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode == 0
 
     def reply(self, event: IncomingEvent, body: str) -> None:
         self._send_via_lark_cli(event.chat_id, body, reply_to=event.message_id)

@@ -267,11 +267,11 @@ class FeishuBotPlatform(PlatformAdapter):
         )
         ws_client.start()
 
-    def _send_card_via_lark_cli(self, chat_id: str, card: Dict[str, Any]) -> None:
+    def _send_card_via_lark_cli(self, chat_id: str, card: Dict[str, Any]) -> Optional[str]:
         card_json = json.dumps(card, ensure_ascii=False)
         if self.dry_run or not chat_id:
             print(f"[feishu-bot dry-run card -> {chat_id or 'owner'}]\n{card_json}\n", flush=True)
-            return
+            return None
         cmd = [
             self.lark_bin,
             "im",
@@ -288,17 +288,47 @@ class FeishuBotPlatform(PlatformAdapter):
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"lark-cli bot card send failed ({proc.returncode}): {proc.stderr.strip()}")
+        try:
+            payload = json.loads(proc.stdout or "{}")
+            data = payload.get("data") or {}
+            return str(data.get("message_id") or "") or None
+        except json.JSONDecodeError:
+            return None
 
-    def send_card(self, chat_id: str, card: Dict[str, Any]) -> None:
-        self._send_card_via_lark_cli(chat_id, card)
+    def send_card(self, chat_id: str, card: Dict[str, Any]) -> Optional[str]:
+        return self._send_card_via_lark_cli(chat_id, card)
 
-    def send_to_owner(self, title: str, body: str) -> None:
+    def send_to_owner(self, title: str, body: str, template: str = "blue") -> Optional[str]:
         card = {
             "config": {"wide_screen_mode": True},
-            "header": {"title": {"tag": "plain_text", "content": title}, "template": "blue"},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": template},
             "elements": [{"tag": "markdown", "content": body}],
         }
-        self._send_card_via_lark_cli(self.owner_chat_id, card)
+        return self._send_card_via_lark_cli(self.owner_chat_id, card)
+
+    def update_owner_card(self, message_id: str, title: str, body: str, template: str = "blue") -> bool:
+        if self.dry_run or not message_id:
+            return False
+        card = {
+            "config": {"wide_screen_mode": True},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": template},
+            "elements": [{"tag": "markdown", "content": body}],
+        }
+        data_json = json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)
+        cmd = [
+            self.lark_bin,
+            "im",
+            "messages",
+            "patch",
+            "--as",
+            "bot",
+            "--message-id",
+            message_id,
+            "--data",
+            data_json,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode == 0
 
     def reply(self, event: IncomingEvent, body: str) -> None:
         if self.dry_run or not event.message_id:

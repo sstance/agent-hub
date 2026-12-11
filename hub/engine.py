@@ -195,13 +195,39 @@ class HubEngine:
 
         return f"任务 #{rec.task_id} 当前状态为 `{rec.status}`，无需再次确认。"
 
+    def _send_or_update_owner(
+        self,
+        status_mid: Optional[str],
+        title: str,
+        body: str,
+        template: str = "blue",
+    ) -> None:
+        updater = getattr(self.platform, "update_owner_card", None)
+        if status_mid and callable(updater):
+            try:
+                if updater(status_mid, title, body, template=template):
+                    return
+            except Exception:
+                pass
+        try:
+            self.platform.send_to_owner(title, body, template=template)  # type: ignore[call-arg]
+        except TypeError:
+            self.platform.send_to_owner(title, body)
+
+    def _send_status_card(self, title: str, body: str) -> Optional[str]:
+        try:
+            return self.platform.send_to_owner(title, body, template="orange")  # type: ignore[call-arg]
+        except TypeError:
+            self.platform.send_to_owner(title, body)
+            return None
+
     def _handle_owner_direct_request(self, event: IncomingEvent) -> str:
-        """Handle direct owner prompts in Master Brain P2P without requiring #T001 confirmation."""
+        """Handle direct owner prompts in Master Brain P2P with instant working-status card updated in-place."""
         spec, confidence, reason = self.brain.route_event(event)
         if spec:
-            self.platform.send_to_owner(
-                f"主脑已派单 · {spec.id}",
-                f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}），正在独立环境中执行，请稍候…",
+            status_mid = self._send_status_card(
+                f"⏳ 正在执行 · {spec.id}",
+                f"已路由给隔离项目 Bot **`{spec.id}`**（{spec.name}，{reason}），正在独立环境中干活，请稍候…",
             )
             res = self.brain.run_bot_task(
                 spec.id,
@@ -212,22 +238,26 @@ class HubEngine:
             if res.ok:
                 out = (res.stdout or "(无文本输出)").strip()
                 reply_body = f"**执行项目**：`{spec.id}`（{spec.name}）\n\n{out[:2500]}"
-                self.platform.send_to_owner(f"执行完成 · {spec.id}", reply_body)
+                self._send_or_update_owner(status_mid, f"✅ 执行完成 · {spec.id}", reply_body, template="green")
                 return reply_body
             err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
             reply_body = f"**执行项目**：`{spec.id}` 执行失败\n\n```\n{err[:1200]}\n```"
-            self.platform.send_to_owner(f"执行失败 · {spec.id}", reply_body)
+            self._send_or_update_owner(status_mid, f"❌ 执行失败 · {spec.id}", reply_body, template="red")
             return reply_body
 
-        # General / cross-project conversation: invoke real isolated Master Brain LLM
+        # General / cross-project conversation: instant "thinking" status card -> update in-place with real AI reply
+        status_mid = self._send_status_card(
+            "⏳ agent-hub · 主脑思考中…",
+            "已收到你的消息，正在检索工作区状态并调用隔离主脑模型处理，请稍候…",
+        )
         res = self.brain.run_master_chat(event.text, dry_run=self.dry_run)
         if res.ok:
             body = (res.stdout or "(无回复)").strip()[:2800]
-            self.platform.send_to_owner("agent-hub · 主脑", body)
+            self._send_or_update_owner(status_mid, "agent-hub · 主脑", body, template="blue")
             return body
         err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
         body = f"主脑调用底层模型失败：\n```\n{err[:1000]}\n```"
-        self.platform.send_to_owner("主脑异常", body)
+        self._send_or_update_owner(status_mid, "❌ 主脑异常", body, template="red")
         return body
 
     def _is_owner_control_chat(self, event: IncomingEvent) -> bool:
