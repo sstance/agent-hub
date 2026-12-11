@@ -47,25 +47,27 @@ def match_bot_for_thread(
     bots: Dict[str, BotSpec],
     cwd: str = "",
 ) -> Optional[str]:
-    """Match a Codex session to the best project bot: `cwd` exact/prefix match first, then keywords."""
+    """Match a Codex session to the best project bot: `cwd` gives a strong +10 bonus,
+    and keywords/name break ties when multiple bots share the same project directory."""
+    cwd_resolved = ""
     if cwd:
         try:
             cwd_resolved = str(Path(cwd).expanduser().resolve())
         except OSError:
             cwd_resolved = cwd
-        for bot_id, spec in bots.items():
-            try:
-                proj_resolved = str(spec.project_dir.expanduser().resolve())
-            except OSError:
-                proj_resolved = str(spec.project_dir)
-            if cwd_resolved == proj_resolved or cwd_resolved.startswith(proj_resolved + "/"):
-                return bot_id
 
     low = f"{thread_name} {Path(cwd).name if cwd else ''}".lower()
     best_id: Optional[str] = None
     best_score = 0
     for bot_id, spec in bots.items():
         score = 0
+        if cwd_resolved:
+            try:
+                proj_resolved = str(spec.project_dir.expanduser().resolve())
+            except OSError:
+                proj_resolved = str(spec.project_dir)
+            if cwd_resolved == proj_resolved or cwd_resolved.startswith(proj_resolved + "/"):
+                score += 10
         if spec.id.lower() in low and len(spec.id) >= 3:
             score += 2
         if spec.name and spec.name.lower() in low:
