@@ -8,8 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import List, Optional
 
-from agent_hub.config.loader import WorkspaceConfig
-from agent_hub.core.types import ScheduleJob
+from config.loader import WorkspaceConfig
+from core.types import ScheduleJob
 
 
 @dataclass

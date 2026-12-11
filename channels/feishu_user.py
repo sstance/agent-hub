@@ -13,8 +13,8 @@ import shutil
 import subprocess
 from typing import Callable, List
 
-from agent_hub.core.registry import register_platform
-from agent_hub.core.types import IncomingEvent, PlatformAdapter
+from core.registry import register_platform
+from core.types import IncomingEvent, PlatformAdapter
 
 
 class FeishuUserPlatform(PlatformAdapter):

@@ -1,0 +1,26 @@
+{
+  "default_harness": "codex",
+  "codex_homes_root": "~/.codex-agent-hub",
+  "bots": [
+    {
+      "id": "analytics",
+      "name": "Analytics Pipeline Bot",
+      "project_dir": "~/projects/analytics",
+      "harness": "codex",
+      "keywords": ["analytics", "metrics", "report"],
+      "bound_chats": [],
+      "verify_cmd": "pytest -q",
+      "description": "Handles daily metrics extraction and report delivery."
+    },
+    {
+      "id": "billing",
+      "name": "Billing Service Bot",
+      "project_dir": "~/projects/billing",
+      "harness": "codex",
+      "keywords": ["billing", "invoice", "oauth"],
+      "bound_chats": [],
+      "verify_cmd": "pytest -q",
+      "description": "Handles billing webhooks and invoice reconciliation."
+    }
+  ]
+}

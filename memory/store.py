@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from agent_hub.config.loader import WorkspaceConfig
+from config.loader import WorkspaceConfig
 
 
 class MemoryStore:

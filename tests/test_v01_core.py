@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import agent_hub.agent  # noqa: F401
-import agent_hub.platform  # noqa: F401
-from agent_hub.agent.codex import CodexAdapter
-from agent_hub.config.loader import init_workspace, load_workspace, register_bot
-from agent_hub.core.types import IncomingEvent, ScheduleJob
-from agent_hub.hub.master import MasterBrain
-from agent_hub.scheduler.runner import MorningScheduler
+import agents  # noqa: F401
+import channels  # noqa: F401
+from agents.codex import CodexAdapter
+from config.loader import init_workspace, load_workspace, register_bot
+from core.types import IncomingEvent, ScheduleJob
+from hub.master import MasterBrain
+from scheduler.runner import MorningScheduler
 
 
 class TestAgentHubV01(unittest.TestCase):

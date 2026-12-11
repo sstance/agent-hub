@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import List, Optional
 
 # Trigger auto-registration of built-in adapters
-import agent_hub.agent  # noqa: F401
-import agent_hub.platform  # noqa: F401
+import agents  # noqa: F401
+import channels  # noqa: F401
 
-from agent_hub.config.loader import DEFAULT_WORKSPACE_DIR, init_workspace, load_workspace, register_bot
-from agent_hub.core.registry import list_agents, list_platforms
-from agent_hub.hub.master import MasterBrain
-from agent_hub.memory.store import MemoryStore
+from config.loader import DEFAULT_WORKSPACE_DIR, init_workspace, load_workspace, register_bot
+from core.registry import list_agents, list_platforms
+from hub.master import MasterBrain
+from memory.store import MemoryStore
 
 
 def build_parser() -> argparse.ArgumentParser:

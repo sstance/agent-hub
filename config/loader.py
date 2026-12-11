@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from agent_hub.core.types import BotSpec, ScheduleJob
+from core.types import BotSpec, ScheduleJob
 
 
 DEFAULT_WORKSPACE_DIR = Path.home() / ".agent-hub"

@@ -5,8 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import Callable
 
-from agent_hub.core.registry import register_platform
-from agent_hub.core.types import IncomingEvent, PlatformAdapter
+from core.registry import register_platform
+from core.types import IncomingEvent, PlatformAdapter
 
 
 class CliReplPlatform(PlatformAdapter):

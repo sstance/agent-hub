@@ -7,10 +7,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
-from agent_hub.config.loader import WorkspaceConfig
-from agent_hub.core.registry import create_agent
-from agent_hub.core.types import AgentRunOptions, AgentRunResult, BotSpec, IncomingEvent, MasterAnswer
-from agent_hub.memory.store import MemoryStore
+from config.loader import WorkspaceConfig
+from core.registry import create_agent
+from core.types import AgentRunOptions, AgentRunResult, BotSpec, IncomingEvent, MasterAnswer
+from memory.store import MemoryStore
 
 
 MAX_MASTER_ANSWER_CHARS = 800

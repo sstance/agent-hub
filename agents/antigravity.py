@@ -8,8 +8,8 @@ import subprocess
 from pathlib import Path
 from typing import List
 
-from agent_hub.core.registry import register_agent
-from agent_hub.core.types import AgentAdapter, AgentRunOptions, AgentRunResult
+from core.registry import register_agent
+from core.types import AgentAdapter, AgentRunOptions, AgentRunResult
 
 
 class AntigravityAdapter(AgentAdapter):

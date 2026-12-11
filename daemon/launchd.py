@@ -15,7 +15,7 @@ def render_launchd_plist(
     args = []
     if keep_awake:
         args.extend(["/usr/bin/caffeinate", "-i"])
-    args.extend([python_bin, "-m", "agent_hub.cmd.cli", "doctor", "--workspace", str(workspace)])
+    args.extend([python_bin, "-m", "cmd.cli", "doctor", "--workspace", str(workspace)])
     args_xml = "\n".join(f"    <string>{a}</string>" for a in args)
     log_path = workspace / "logs" / "daemon.log"
 

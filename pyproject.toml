@@ -12,7 +12,7 @@ license = { text = "MIT" }
 dependencies = []
 
 [project.scripts]
-agent-hub = "agent_hub.cmd.cli:main"
+agent-hub = "cmd.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_hub*"]
+include = ["agents*", "channels*", "cmd*", "config*", "core*", "daemon*", "hub*", "memory*", "scheduler*"]
