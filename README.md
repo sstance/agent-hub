@@ -19,29 +19,6 @@ Most IM-to-Coding-Agent bridges map `1 chat = 1 folder` or spam new conversation
 
 ---
 
-## Directory Layout (inspired by `cc-connect`)
-
-```text
-agent-hub/
-├── .github/workflows/  # Automated CI tests
-├── agents/             # Harness adapters (`codex` isolated CODEX_HOME, `claude` CLAUDE_CONFIG_DIR, `antigravity`)
-├── channels/           # IM adapters (`feishu-user` via lark-cli, `feishu-bot` interactive cards, `cli` REPL)
-├── cmd/                # Unified CLI entrypoint (`init`, `bot`, `memory`, `ask-master`, `run`, `serve`, `mcp`, `schedule`, `doctor`)
-├── config/             # Workspace initializer & `projects.json` loader
-├── core/               # Abstract interfaces & plugin registries (ZERO reverse imports)
-├── daemon/             # macOS `launchd` keep-awake plist generator
-├── docs/               # Architecture & setup documentation
-├── examples/           # Anonymized starter workspace templates
-├── hub/                # Master Brain routing, `ask-master` pruning, SQLite task ledger & approval engine
-├── mcp/                # Zero-dependency native Stdio MCP server (`ask_master`, `list_bots`, `record_memory`)
-├── memory/             # Two-tier Markdown memory (`bots/*/MEMORY.md` -> auto-derived `master/INDEX.md`)
-├── scheduler/          # Script-First morning scheduler, per-day idempotency, failure diagnosis & morning digest
-├── skills/             # Agent Skills (`ask-master/SKILL.md`)
-└── tests/              # Automated unit tests
-```
-
----
-
 ## Quick Start (Python 3.9+, zero external dependencies)
 
 ```bash
@@ -73,11 +50,3 @@ python3 -m cmd.cli --workspace ~/.agent-hub mcp serve
 # 8. Run morning jobs (per-day idempotent) and push digest card
 python3 -m cmd.cli --workspace ~/.agent-hub schedule run --notify --dry-run
 ```
-
----
-
-## Roadmap
-
-- **v0.1 (Done)**: Core Hub-and-Spoke engine, two-tier Markdown memory, `ask-master` pruning, isolated `CODEX_HOME` adapter, Script-First idempotent scheduler, CLI & tests.
-- **v0.2 (Done)**: Mobile-first `feishu-user` (`lark-cli` v1.0+ compatible) polling loop, noise filter, 15s burst coalescing, SQLite task ledger, 2-step mobile approval commands (`确认 #T001` / `切换 #T001 <bot>` / `取消 #T001` / `状态`), and `daemon render` keep-awake plist.
-- **v0.3 (Done)**: Official `feishu-bot` interactive approval/digest cards & callback parser, zero-dependency native Stdio MCP server (`ask_master` / `list_bots` / `record_memory`), Claude Code adapter (`CLAUDE_CONFIG_DIR` isolation), and `schedule run --notify` morning digest push.
