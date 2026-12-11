@@ -54,6 +54,14 @@ class HubStateStore:
                     last_ts INTEGER NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS chat_history (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS tasks (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id TEXT UNIQUE NOT NULL,
@@ -222,3 +230,37 @@ class HubStateStore:
             )
             for r in rows
         ]
+
+    def append_chat_turn(self, chat_id: str, role: str, content: str) -> None:
+        now = _dt.datetime.now().isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO chat_history (chat_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                (chat_id, role, content[:4000], now),
+            )
+
+    def get_recent_history(self, chat_id: str, limit: int = 10) -> List[tuple]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT role, content, created_at FROM chat_history WHERE chat_id = ? ORDER BY seq DESC LIMIT ?",
+                (chat_id, limit),
+            ).fetchall()
+        return [(r["role"], r["content"], r["created_at"]) for r in reversed(rows)]
+
+    def format_recent_history(self, chat_id: str, limit: int = 10, max_chars: int = 4000) -> str:
+        turns = self.get_recent_history(chat_id, limit=limit)
+        if not turns:
+            return ""
+        lines: List[str] = []
+        for role, content, ts in turns:
+            label = "用户" if role == "user" else "助手"
+            lines.append(f"[{ts}] {label}: {content.strip()}")
+        joined = "\n\n".join(lines)
+        if len(joined) > max_chars:
+            joined = "...(更早对话已省略)\n\n" + joined[-max_chars:]
+        return joined
+
+    def clear_chat_history(self, chat_id: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM chat_history WHERE chat_id = ?", (chat_id,))
+            return int(cur.rowcount)

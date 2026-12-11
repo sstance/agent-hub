@@ -92,11 +92,12 @@ class MasterBrain:
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
-    def build_bot_prompt(self, spec: BotSpec, task_text: str) -> str:
-        """Assemble a strictly isolated prompt containing ONLY this bot's own docs & memory."""
+    def build_bot_prompt(self, spec: BotSpec, task_text: str, history_text: str = "") -> str:
+        """Assemble a strictly isolated prompt containing ONLY this bot's own docs, memory & recent turns."""
         bot_doc = self.memory.bot_spec_doc_path(spec.id)
         bot_doc_text = bot_doc.read_text(encoding="utf-8") if bot_doc.exists() else ""
         bot_mem = self.memory.read_bot_memory(spec.id)
+        history_block = f"\n--- RECENT CONVERSATION ---\n{history_text}\n" if history_text else ""
 
         return (
             f"You are the isolated project bot `{spec.id}` ({spec.name}).\n"
@@ -107,8 +108,9 @@ class MasterBrain:
             f"run: `agent-hub ask-master --workspace \"{self.cfg.root}\" --from {spec.id} --query \"<your question>\"`.\n"
             "3. Reuse existing scripts/logic first; never scaffold a redundant project from scratch.\n\n"
             f"--- BOT PROFILE ---\n{bot_doc_text}\n\n"
-            f"--- PROJECT MEMORY (ISOLATED) ---\n{bot_mem}\n\n"
-            f"--- TASK ---\n{task_text}\n"
+            f"--- PROJECT MEMORY (ISOLATED) ---\n{bot_mem}\n"
+            f"{history_block}\n"
+            f"--- CURRENT TASK ---\n{task_text}\n"
         )
 
     def run_bot_task(
@@ -117,6 +119,7 @@ class MasterBrain:
         task_text: str,
         ephemeral: bool = False,
         dry_run: bool = False,
+        history_text: str = "",
     ) -> AgentRunResult:
         """Execute a task inside a project bot's isolated harness home with per-project concurrency locking."""
         if bot_id not in self.cfg.bots:
@@ -125,7 +128,7 @@ class MasterBrain:
         spec = self.cfg.bots[bot_id]
         adapter = create_agent(spec.harness)
         isolated_home = self.cfg.codex_homes_root / "bots" / spec.id
-        prompt = self.build_bot_prompt(spec, task_text)
+        prompt = self.build_bot_prompt(spec, task_text, history_text=history_text)
 
         opts = AgentRunOptions(
             cwd=spec.project_dir,
@@ -137,7 +140,7 @@ class MasterBrain:
         with self._project_lock(spec.id):
             return adapter.run(opts)
 
-    def build_master_prompt(self, user_message: str) -> str:
+    def build_master_prompt(self, user_message: str, history_text: str = "") -> str:
         """Build a context-aware prompt for Master Brain direct conversation with the owner."""
         bots_summary = "\n".join(
             f"- `{b.id}` ({b.name}): dir={b.project_dir}, keywords={b.keywords}, desc={b.description}"
@@ -145,23 +148,31 @@ class MasterBrain:
         ) or "- (none)"
         master_index = self.memory.read_master_index()[:2500]
         catalog = self.memory.read_catalog()[:2000]
+        history_block = f"\n--- 最近对话上下文（务必衔接上文回答） ---\n{history_text}\n" if history_text else ""
         return (
             "你是 agent-hub 的主脑（Master Brain），负责统筹用户本机的所有独立项目 Bot、共享能力目录与日常任务。\n"
             "要求：\n"
             "1. 用自然、简洁、有温度的中文直接回答用户，绝不要机械复读模板。\n"
-            "2. 你了解下方所有已接入的项目 Bot、项目摘要与共享能力目录。\n"
-            "3. 回复将直接渲染在飞书 Markdown 卡片中，请保持排版清爽简练。\n\n"
+            "2. 务必结合下方的「最近对话上下文」连续作答，不要丢失上文信息。\n"
+            "3. 你了解下方所有已接入的项目 Bot、项目摘要与共享能力目录。\n"
+            "4. 回复将直接渲染在飞书 Markdown 卡片中，请保持排版清爽简练。\n\n"
             f"--- 已接入项目 Bot ---\n{bots_summary}\n\n"
             f"--- 全局项目记忆摘要 (master/INDEX.md) ---\n{master_index}\n\n"
-            f"--- 共享能力目录 (CATALOG.md) ---\n{catalog}\n\n"
-            f"--- 用户消息 ---\n{user_message}\n"
+            f"--- 共享能力目录 (CATALOG.md) ---\n{catalog}\n"
+            f"{history_block}\n"
+            f"--- 当前用户消息 ---\n{user_message}\n"
         )
 
-    def run_master_chat(self, user_message: str, dry_run: bool = False) -> AgentRunResult:
+    def run_master_chat(
+        self,
+        user_message: str,
+        dry_run: bool = False,
+        history_text: str = "",
+    ) -> AgentRunResult:
         """Run a real AI response via the isolated Master Brain harness (zero main-Codex clutter)."""
         adapter = create_agent(self.cfg.default_harness)
         isolated_home = self.cfg.codex_homes_root / "master"
-        prompt = self.build_master_prompt(user_message)
+        prompt = self.build_master_prompt(user_message, history_text=history_text)
         opts = AgentRunOptions(
             cwd=self.cfg.root,
             prompt=prompt,

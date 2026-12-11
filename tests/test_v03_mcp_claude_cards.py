@@ -171,11 +171,19 @@ class TestV03McpClaudeCards(unittest.TestCase):
         self.assertIn("主脑在线", help_reply)
         self.assertEqual(len(engine.state.list_tasks()), 0)
 
-        # Owner natural chat ("你是谁") invokes isolated Master Brain AI (not hardcoded fallback)
+        # Owner natural chat ("你是谁") invokes isolated Master Brain AI and persists multi-turn history
         chat_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_who", "Alex", "你是谁")
         chat_reply = engine.handle_event(chat_ev)
         self.assertIn("CODEX_HOME=", chat_reply)
         self.assertEqual(len(engine.state.list_tasks()), 0)
+        hist = engine.state.format_recent_history("oc_owner_dm")
+        self.assertIn("你是谁", hist)
+
+        # /new resets conversation history
+        reset_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_reset", "Alex", "/new")
+        reset_reply = engine.handle_event(reset_ev)
+        self.assertIn("已开启新对话", reset_reply)
+        self.assertEqual(engine.state.format_recent_history("oc_owner_dm"), "")
 
         # Owner direct prompt mentioning a project runs directly without #T001 confirmation friction
         direct_ev = IncomingEvent("feishu-bot", "oc_owner_dm", "p2p", "m_direct", "Alex", "帮我看下 alpha 数据")

@@ -79,7 +79,7 @@ class HubEngine:
 
         # 1. Owner control chat (Master Brain direct P2P / CLI): direct conversation, no #T001 friction
         if self._is_owner_control_chat(event):
-            cmd_reply = self._try_handle_owner_command(event.text)
+            cmd_reply = self._try_handle_owner_command(event.text, chat_id=event.chat_id)
             if cmd_reply is not None:
                 self.platform.send_to_owner("主脑回执", cmd_reply)
                 return cmd_reply
@@ -222,7 +222,10 @@ class HubEngine:
             return None
 
     def _handle_owner_direct_request(self, event: IncomingEvent) -> str:
-        """Handle direct owner prompts in Master Brain P2P with instant working-status card updated in-place."""
+        """Handle direct owner prompts in Master Brain P2P with multi-turn context & live status card."""
+        history_text = self.state.format_recent_history(event.chat_id, limit=10)
+        self.state.append_chat_turn(event.chat_id, "user", event.text)
+
         spec, confidence, reason = self.brain.route_event(event)
         if spec:
             status_mid = self._send_status_card(
@@ -234,29 +237,34 @@ class HubEngine:
                 event.text,
                 ephemeral=True,
                 dry_run=self.dry_run,
+                history_text=history_text,
             )
             if res.ok:
                 out = (res.stdout or "(无文本输出)").strip()
                 reply_body = f"**执行项目**：`{spec.id}`（{spec.name}）\n\n{out[:2500]}"
+                self.state.append_chat_turn(event.chat_id, "assistant", out[:2000])
                 self._send_or_update_owner(status_mid, f"✅ 执行完成 · {spec.id}", reply_body, template="green")
                 return reply_body
             err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
             reply_body = f"**执行项目**：`{spec.id}` 执行失败\n\n```\n{err[:1200]}\n```"
+            self.state.append_chat_turn(event.chat_id, "assistant", f"[执行失败] {err[:600]}")
             self._send_or_update_owner(status_mid, f"❌ 执行失败 · {spec.id}", reply_body, template="red")
             return reply_body
 
         # General / cross-project conversation: instant "thinking" status card -> update in-place with real AI reply
         status_mid = self._send_status_card(
             "⏳ agent-hub · 主脑思考中…",
-            "已收到你的消息，正在检索工作区状态并调用隔离主脑模型处理，请稍候…",
+            "已收到你的消息，正在结合上下文调用隔离主脑模型处理，请稍候…",
         )
-        res = self.brain.run_master_chat(event.text, dry_run=self.dry_run)
+        res = self.brain.run_master_chat(event.text, dry_run=self.dry_run, history_text=history_text)
         if res.ok:
             body = (res.stdout or "(无回复)").strip()[:2800]
+            self.state.append_chat_turn(event.chat_id, "assistant", body[:2000])
             self._send_or_update_owner(status_mid, "agent-hub · 主脑", body, template="blue")
             return body
         err = (res.stderr or res.stdout or f"exit={res.exit_code}").strip()
         body = f"主脑调用底层模型失败：\n```\n{err[:1000]}\n```"
+        self.state.append_chat_turn(event.chat_id, "assistant", f"[调用失败] {err[:600]}")
         self._send_or_update_owner(status_mid, "❌ 主脑异常", body, template="red")
         return body
 
@@ -267,8 +275,11 @@ class HubEngine:
             return True
         return False
 
-    def _try_handle_owner_command(self, text: str) -> Optional[str]:
+    def _try_handle_owner_command(self, text: str, chat_id: str = "") -> Optional[str]:
         s = text.strip()
+        if s.lower() in {"/new", "新对话", "清空上下文", "reset"}:
+            cleared = self.state.clear_chat_history(chat_id) if chat_id else 0
+            return f"已开启新对话（清理了 {cleared} 条历史上下文）。"
         m_ok = re.match(r"^(?:确认|ok|approve)\s+#?(T\d+)$", s, re.I)
         if m_ok:
             return self.approve_task(m_ok.group(1))
