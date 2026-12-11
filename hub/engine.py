@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -11,6 +12,7 @@ from config.loader import WorkspaceConfig, load_workspace, register_bot
 from core.types import IncomingEvent, PlatformAdapter
 from hub.master import MasterBrain
 from hub.state import HubStateStore, TaskRecord
+from memory.codex_sync import sync_codex_sessions
 
 
 # Short acknowledgments / small talk that should never wake a coding agent
@@ -74,6 +76,23 @@ class HubEngine:
         self.auto_diagnose_group = auto_diagnose_group
         self.brain = MasterBrain(cfg)
         self.state = HubStateStore(cfg.state_db_path)
+        self._last_codex_sync_ts: float = 0.0
+
+    def maybe_sync_codex(self, interval_sec: int = 600) -> None:
+        """Periodically sync new & continued primary ~/.codex sessions (read-only, zero LLM cost)."""
+        now = time.time()
+        if now - self._last_codex_sync_ts < interval_sec:
+            return
+        self._last_codex_sync_ts = now
+        try:
+            res = sync_codex_sessions(self.cfg)
+            if res.get("synced", 0) > 0:
+                print(
+                    f"[codex-sync] Synced {res['synced']} new/updated Codex session(s) "
+                    f"(matched_bots={res['matched_bots']})"
+                )
+        except Exception as exc:
+            print(f"[codex-sync] Warning: {exc}")
 
     def _event_image_paths(self, event: IncomingEvent) -> List[Path]:
         paths: List[Path] = []

@@ -81,6 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mkeep.add_argument("--bot", dest="bot_id", default="master")
     p_mkeep.add_argument("--dry-run", action="store_true")
     mem_sub.add_parser("rebuild-index", help="Rebuild master/INDEX.md and FTS5 recall index")
+    mem_sub.add_parser("sync-codex", help="Incrementally sync new/updated primary ~/.codex sessions (read-only)")
 
     # ask-master
     p_ask = sub.add_parser("ask-master", help="Sub-bot Pull-on-Demand query to Master Brain")
@@ -236,6 +237,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             n_docs = brain.memory.reindex_fts()
             print(f"Rebuilt {idx} and FTS5 index ({n_docs} sections)")
             return 0
+        if args.mem_cmd == "sync-codex":
+            from memory.codex_sync import sync_codex_sessions
+
+            res = sync_codex_sessions(cfg)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
 
     if args.command == "ask-master":
         ans = brain.ask_master(args.from_bot, args.query, max_chars=args.max_chars)
@@ -347,7 +354,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             media_dir=cfg.root / "media",
         )
         engine = HubEngine(cfg, plat, dry_run=args.dry_run, auto_diagnose_group=True)
-        plat.start(engine.handle_event, once=args.once, on_bot_chats=engine.sync_discovered_bot_chats)
+        plat.start(
+            engine.handle_event,
+            once=args.once,
+            on_bot_chats=engine.sync_discovered_bot_chats,
+            on_tick=engine.maybe_sync_codex,
+        )
         return 0
 
     return 0

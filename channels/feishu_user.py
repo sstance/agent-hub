@@ -443,8 +443,14 @@ class FeishuUserPlatform(PlatformAdapter):
         on_event: Callable[[IncomingEvent], Optional[str]],
         lookback_sec: int = 120,
         on_bot_chats: Optional[Callable[[List[dict]], None]] = None,
+        on_tick: Optional[Callable[[], None]] = None,
     ) -> int:
         """Poll all configured watch chats + open-bot chats + owner control chat once."""
+        if on_tick is not None:
+            try:
+                on_tick()
+            except Exception as exc:
+                print(f"[feishu-user] Periodic hook error: {exc}")
         if on_bot_chats is not None and (time.time() - self._last_group_scan_ts >= 30.0):
             self._last_group_scan_ts = time.time()
             try:
@@ -479,6 +485,7 @@ class FeishuUserPlatform(PlatformAdapter):
         on_event: Callable[[IncomingEvent], Optional[str]],
         once: bool = False,
         on_bot_chats: Optional[Callable[[List[dict]], None]] = None,
+        on_tick: Optional[Callable[[], None]] = None,
     ) -> None:
         print(
             f"[feishu-user] Polling {len(self.watch_chats)} group(s) + {len(self.open_chats)} open-bot group(s) + owner chat every {self.poll_interval_sec}s "
@@ -486,7 +493,7 @@ class FeishuUserPlatform(PlatformAdapter):
         )
         while True:
             try:
-                self.poll_once(on_event, on_bot_chats=on_bot_chats)
+                self.poll_once(on_event, on_bot_chats=on_bot_chats, on_tick=on_tick)
             except Exception as exc:
                 print(f"[feishu-user] Poll error: {exc}")
             if once:

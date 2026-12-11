@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from config.loader import WorkspaceConfig
 from hub.master import MasterBrain
+from memory.codex_sync import list_codex_sessions_for_date, sync_codex_sessions
 
 
 @dataclass
@@ -39,7 +40,8 @@ def _esc(text: str) -> str:
 
 
 def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats:
-    """Collect all activity for `target_date` (YYYY-MM-DD) from SQLite state.db."""
+    """Collect all activity for `target_date` (YYYY-MM-DD) from SQLite state.db + direct Codex sessions."""
+    sync_codex_sessions(cfg)
     if not cfg.state_db_path.exists():
         return DailyStats(target_date, 0, 0, 0, 0, "")
 
@@ -104,6 +106,13 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
         sections.append("## 定时任务执行")
         for j in jobs:
             sections.append(f"- {j['bot_id']}/{j['job_id']} [{j['status']}]: {j['summary']}")
+
+    codex_direct = list_codex_sessions_for_date(cfg, target_date)
+    if codex_direct:
+        sections.append("## 主 Codex 直接协作记录（未 @开发应用，已自动增量同步）")
+        for item in codex_direct[:20]:
+            b_label = cfg.bots[item["bot_id"]].name if item["bot_id"] in cfg.bots else "主脑/未归类"
+            sections.append(f"- [{item['time']}] 项目:{b_label} | 群名称:主Codex直连 :: {item['thread_name']}")
 
     return DailyStats(
         target_date=target_date,

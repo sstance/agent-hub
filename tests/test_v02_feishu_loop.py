@@ -374,6 +374,57 @@ class TestV02FeishuLoop(unittest.TestCase):
         self.assertEqual(norm[0].raw["doc_urls"], ["https://demo.feishu.cn/docx/AbCdEf123456"])
         self.assertIn("AbCdEf123456", norm[0].raw["doc_context"])
 
+    def test_incremental_codex_sync_new_and_continued_sessions(self) -> None:
+        from memory.codex_sync import list_codex_sessions_for_date, sync_codex_sessions
+
+        fake_codex = self.root / "fake_codex"
+        fake_codex.mkdir(parents=True, exist_ok=True)
+        idx = fake_codex / "session_index.jsonl"
+        idx.write_text(
+            "\n".join(
+                [
+                    json.dumps({"id": "s_noise", "thread_name": "Guardian review", "updated_at": "2026-12-11T09:00:00Z"}),
+                    json.dumps({"id": "s_alpha", "thread_name": "Fix alpha ROI pipeline", "updated_at": "2026-12-11T09:10:00Z"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        # First sync: captures s_alpha, skips Guardian review
+        r1 = sync_codex_sessions(self.cfg, codex_home=fake_codex)
+        self.assertEqual(r1["synced"], 1)
+        self.assertEqual(r1["matched_bots"], 1)
+        bot_sync = self.cfg.bots_dir / "alpha" / "memory" / "codex-sync.md"
+        self.assertTrue(bot_sync.exists())
+        self.assertIn("Fix alpha ROI pipeline", bot_sync.read_text(encoding="utf-8"))
+
+        # Re-run with no changes -> 0 synced
+        r2 = sync_codex_sessions(self.cfg, codex_home=fake_codex)
+        self.assertEqual(r2["synced"], 0)
+
+        # Continue existing session s_alpha (`updated_at` advances + new user prompt in rollout jsonl)
+        sess_dir = fake_codex / "sessions" / "2026" / "12" / "11"
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        (sess_dir / "rollout-2026-12-11-s_alpha.jsonl").write_text(
+            json.dumps({"type": "user_message", "payload": {"role": "user", "message": "补齐示例项目12月执行表校验"}}) + "\n",
+            encoding="utf-8",
+        )
+        idx.write_text(
+            idx.read_text(encoding="utf-8")
+            + json.dumps({"id": "s_alpha", "thread_name": "Fix alpha ROI pipeline", "updated_at": "2026-12-11T10:30:00Z"})
+            + "\n",
+            encoding="utf-8",
+        )
+
+        r3 = sync_codex_sessions(self.cfg, codex_home=fake_codex)
+        self.assertEqual(r3["synced"], 1)
+        content = bot_sync.read_text(encoding="utf-8")
+        self.assertIn("补齐示例项目12月执行表校验", content)
+        daily = list_codex_sessions_for_date(self.cfg, "2026-12-11")
+        self.assertEqual(len(daily), 1)
+        self.assertIn("补齐示例项目12月执行表校验", daily[0]["thread_name"])
+
 
 if __name__ == "__main__":
     unittest.main()
