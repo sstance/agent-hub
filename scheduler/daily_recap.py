@@ -1,18 +1,18 @@
-"""Daily Work Recap Generator & Beautiful Feishu Column-Set Interactive Card.
+"""Daily Work Recap Generator — Native Feishu DocxXML Dashboard + Sleek Notification Card.
 
-Aggregates yesterday's (or any target date's) real activity across:
-- SQLite `chat_history` (Master Brain & all isolated group bots)
-- SQLite `tasks` (group approvals, custom replies, newly onboarded groups)
-- SQLite `job_runs` (morning scheduled jobs)
-Distills a concise, executive-ready recap via isolated Master Brain, archives it to
-`master/daily/YYYY-MM-DD.md` (indexed by FTS5), and renders a clean Feishu Card with
-a 4-column KPI header, per-project highlights, and next-day action items.
+Produces a scannable, 1-screen visual Feishu Cloud Document using native DocxXML:
+- 4-column colored KPI metric cards (`<grid>` + `<callout>`)
+- 1-sentence purple executive highlight banner
+- 2-column side-by-side dashboard: Left = "✅ 昨日完成" (light-green), Right = "🔥 今日必盯" (light-orange `<checkbox>`)
+- Compact project progress table with colored status cells (zero walls of text)
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import html as _html
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -32,6 +32,10 @@ class DailyStats:
     tasks_completed: int
     jobs_succeeded: int
     raw_digest: str
+
+
+def _esc(text: str) -> str:
+    return _html.escape(str(text or "").strip(), quote=False).replace("\n", "<br/>")
 
 
 def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats:
@@ -97,13 +101,100 @@ def collect_daily_activity(cfg: WorkspaceConfig, target_date: str) -> DailyStats
     )
 
 
+def build_recap_docx_xml(stats: DailyStats, structured: Dict[str, Any]) -> str:
+    """Build a visual, 1-screen native Feishu DocxXML dashboard (cards + 2-column done/todo + compact table)."""
+    headline = _esc(structured.get("headline") or f"{stats.target_date} 工作进展已归档。")
+    done_items: List[str] = [str(x).strip() for x in (structured.get("done") or []) if str(x).strip()][:5]
+    todo_items: List[str] = [str(x).strip() for x in (structured.get("todo") or []) if str(x).strip()][:5]
+    rows: List[Dict[str, str]] = [r for r in (structured.get("projects") or []) if isinstance(r, dict)][:7]
+
+    done_xml = (
+        "<ul>" + "".join(f"<li>{_esc(item)}</li>" for item in done_items) + "</ul>"
+        if done_items
+        else "<p><span text-color=\"gray\">暂无已完成项</span></p>"
+    )
+    todo_xml = (
+        "".join(f'<checkbox done="false">{_esc(item)}</checkbox>' for item in todo_items)
+        if todo_items
+        else '<p><span text-color="gray">暂无待跟进项</span></p>'
+    )
+
+    table_rows_xml = []
+    for r in rows:
+        proj = _esc(r.get("project", ""))
+        summary = _esc(r.get("summary", ""))
+        status = str(r.get("status", "推进中")).strip()
+        if "完成" in status or "done" in status.lower():
+            bg = "light-green"
+            badge = f"✅ {_esc(status.replace('✅', '').strip() or '已完成')}"
+        elif "待" in status or "风险" in status:
+            bg = "light-red"
+            badge = f"⏳ {_esc(status.replace('⏳', '').strip() or '待跟进')}"
+        else:
+            bg = "light-orange"
+            badge = f"🔧 {_esc(status.replace('🔧', '').strip() or '推进中')}"
+        table_rows_xml.append(
+            f"<tr>"
+            f"<td><p><b>{proj}</b></p></td>"
+            f"<td><p>{summary}</p></td>"
+            f'<td background-color="{bg}" vertical-align="middle"><p align="center">{badge}</p></td>'
+            f"</tr>"
+        )
+
+    table_block = ""
+    if table_rows_xml:
+        table_block = (
+            "<h2>📌 项目速览</h2>"
+            "<table>"
+            '<colgroup><col width="190" /><col width="510" /><col width="120" /></colgroup>'
+            "<thead><tr>"
+            '<th background-color="light-gray"><p><b>项目 / 群</b></p></th>'
+            '<th background-color="light-gray"><p><b>一句话进展</b></p></th>'
+            '<th background-color="light-gray"><p align="center"><b>状态</b></p></th>'
+            "</tr></thead>"
+            f"<tbody>{''.join(table_rows_xml)}</tbody>"
+            "</table>"
+        )
+
+    return (
+        f'<callout emoji="✨" background-color="light-purple" border-color="purple">'
+        f"<p><b>核心结论</b>：{headline}</p>"
+        f"</callout>"
+        f"<grid>"
+        f'<column width-ratio="0.25"><callout emoji="💬" background-color="light-blue" border-color="blue">'
+        f'<p align="center"><b>{stats.active_chats}</b></p><p align="center"><span text-color="gray">活跃群/会话</span></p>'
+        f"</callout></column>"
+        f'<column width-ratio="0.25"><callout emoji="⚡" background-color="light-purple" border-color="purple">'
+        f'<p align="center"><b>{stats.total_turns}</b></p><p align="center"><span text-color="gray">AI 协作轮次</span></p>'
+        f"</callout></column>"
+        f'<column width-ratio="0.25"><callout emoji="✅" background-color="light-green" border-color="green">'
+        f'<p align="center"><b>{stats.tasks_completed}</b></p><p align="center"><span text-color="gray">完成审批/入驻</span></p>'
+        f"</callout></column>"
+        f'<column width-ratio="0.25"><callout emoji="⏰" background-color="light-orange" border-color="orange">'
+        f'<p align="center"><b>{stats.jobs_succeeded}</b></p><p align="center"><span text-color="gray">定时成功</span></p>'
+        f"</callout></column>"
+        f"</grid>"
+        f"<grid>"
+        f'<column width-ratio="0.5"><callout emoji="✅" background-color="light-green" border-color="green">'
+        f"<p><b>昨日已完成</b></p>{done_xml}"
+        f"</callout></column>"
+        f'<column width-ratio="0.5"><callout emoji="🔥" background-color="light-orange" border-color="orange">'
+        f"<p><b>今日必盯（可勾选）</b></p>{todo_xml}"
+        f"</callout></column>"
+        f"</grid>"
+        f"{table_block}"
+        f"<hr/>"
+        f'<p><span text-color="gray">由 agent-hub 主脑自动生成 · 本地归档 master/daily/{_esc(stats.target_date)}.md</span></p>'
+    )
+
+
 def create_feishu_recap_doc(
     title: str,
-    markdown_body: str,
+    xml_body: str,
     identity: str = "user",
     dry_run: bool = False,
 ) -> Optional[str]:
-    """Create a nicely formatted Feishu Cloud Document via `lark-cli docs +create` and return its URL."""
+    """Create a rich native DocxXML Feishu Cloud Document via `lark-cli docs +create`."""
     if dry_run:
         return "https://feishu.cn/docx/dry_run_preview"
     lark_bin = shutil.which("lark-cli") or "lark-cli"
@@ -116,11 +207,11 @@ def create_feishu_recap_doc(
         "--title",
         title,
         "--doc-format",
-        "markdown",
+        "xml",
         "--content",
         "-",
     ]
-    proc = subprocess.run(cmd, input=markdown_body, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, input=xml_body, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"lark-cli docs +create failed ({proc.returncode}): {proc.stderr.strip()}")
     try:
@@ -143,7 +234,7 @@ def build_daily_recap_card(
     archive_rel_path: str,
     doc_url: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Render a sleek Feishu Interactive Card with a 4-column KPI bar + link button to the Feishu Cloud Doc."""
+    """Render a sleek Feishu Interactive Card with a 4-column KPI bar + open-doc button."""
 
     def _kpi_col(label: str, value: str, color: str = "blue") -> Dict[str, Any]:
         return {
@@ -166,7 +257,7 @@ def build_daily_recap_card(
             "background_style": "grey",
             "columns": [
                 _kpi_col("活跃群/会话", str(stats.active_chats), "blue"),
-                _kpi_col("交互轮次", str(stats.total_turns), "blue"),
+                _kpi_col("协作轮次", str(stats.total_turns), "blue"),
                 _kpi_col("完成审批", str(stats.tasks_completed), "green"),
                 _kpi_col("定时成功", str(stats.jobs_succeeded), "green"),
             ],
@@ -182,7 +273,7 @@ def build_daily_recap_card(
                 "actions": [
                     {
                         "tag": "button",
-                        "text": {"tag": "plain_text", "content": "📄 打开完整飞书复盘文档"},
+                        "text": {"tag": "plain_text", "content": "📄 打开完整飞书复盘看板"},
                         "type": "primary",
                         "url": doc_url,
                     }
@@ -208,10 +299,50 @@ def build_daily_recap_card(
     return {
         "config": {"wide_screen_mode": True},
         "header": {
-            "title": {"tag": "plain_text", "content": f"☀️ 工作复盘 · {stats.target_date}"},
+            "title": {"tag": "plain_text", "content": f"☀️ 工作复盘看板 · {stats.target_date}"},
             "template": "indigo",
         },
         "elements": elements,
+    }
+
+
+def _extract_structured_recap(brain: MasterBrain, stats: DailyStats, dry_run: bool) -> Dict[str, Any]:
+    if not stats.raw_digest or dry_run:
+        return {
+            "headline": f"{stats.target_date} 活跃 {stats.active_chats} 个会话，完成 {stats.tasks_completed} 项审批。",
+            "done": [f"完成 {stats.total_turns} 轮 AI 协作"] if stats.total_turns else [],
+            "todo": [],
+            "projects": [],
+        }
+
+    prompt = (
+        f"你是 agent-hub 主脑，请把 {stats.target_date} 的工作记录浓缩成**极简看板 JSON**（少字、精炼、一目了然，绝不写长句）。\n"
+        "严格只输出合法 JSON（不要 Markdown 代码块外的废话）：\n"
+        "{\n"
+        '  "headline": "不超过28字的一句话核心结论",\n'
+        '  "done": ["每条不超过18字，最多4条昨日完成项"],\n'
+        '  "todo": ["每条不超过20字，最多4条今日必盯待办"],\n'
+        '  "projects": [\n'
+        '    {"project": "项目或群名(<=10字)", "summary": "一句话进展(<=24字)", "status": "已完成|推进中|待跟进"}\n'
+        "  ]\n"
+        "}\n\n"
+        f"--- {stats.target_date} 原始记录 ---\n{stats.raw_digest[:5000]}\n"
+    )
+    res = brain.run_master_chat(prompt, dry_run=False)
+    if res.ok and res.stdout:
+        m = re.search(r"\{.*\}", res.stdout, re.S)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+    return {
+        "headline": f"{stats.target_date} 工作记录已自动汇总。",
+        "done": [f"处理 {stats.total_turns} 轮对话协作"],
+        "todo": [],
+        "projects": [],
     }
 
 
@@ -221,71 +352,48 @@ def generate_daily_recap(
     create_doc: bool = True,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Generate a polished Feishu Cloud Doc + local Markdown archive + Feishu notification card."""
+    """Generate a native DocxXML visual Feishu Cloud Doc + local Markdown archive + Feishu card."""
     date_str = target_date or (_dt.date.today() - _dt.timedelta(days=1)).isoformat()
     stats = collect_daily_activity(cfg, date_str)
     brain = MasterBrain(cfg)
 
-    kpi_table = (
-        f"| 复盘日期 | 活跃群/会话 | AI 协作轮次 | 完成审批/入驻 | 定时任务成功 |\n"
-        f"| :---: | :---: | :---: | :---: | :---: |\n"
-        f"| **{date_str}** | **{stats.active_chats}** | **{stats.total_turns}** | "
-        f"**{stats.tasks_completed}** | **{stats.jobs_succeeded}** |"
-    )
+    structured = _extract_structured_recap(brain, stats, dry_run=dry_run)
+    xml_body = build_recap_docx_xml(stats, structured)
 
-    if not stats.raw_digest:
-        doc_body_md = (
-            f"> ☀️ **{date_str} 工作复盘**：当日暂无记录在案的群聊协作或审批任务。\n\n"
-            f"## 一、数据总览\n\n{kpi_table}\n"
-        )
-        card_summary_md = f"**{date_str}** 暂无记录在案的群聊协作或审批任务。"
-    elif dry_run:
-        doc_body_md = (
-            f"> ☀️ **{date_str} 工作复盘（dry-run）**\n\n"
-            f"## 一、数据总览\n\n{kpi_table}\n\n"
-            f"## 二、协作明细\n\n- 活跃会话：{stats.active_chats} 个\n- 对话轮次：{stats.total_turns} 条\n"
-        )
-        card_summary_md = f"**已完成汇总（dry-run）**\n- 活跃会话：{stats.active_chats} 个\n- 对话轮次：{stats.total_turns} 条"
-    else:
-        prompt = (
-            f"你是 agent-hub 主脑，请根据下方 {date_str} 的真实工作记录，撰写一份**结构美观、重点突出、清晰明了的中文飞书云文档复盘正文**。\n"
-            "严格按以下 Markdown 结构输出（不要输出一级标题和开场白，直接从引用块开始）：\n\n"
-            "> 💡 **一句话总览**：用一句话高度概括今天最重要的成果。\n\n"
-            "## 二、核心产出与项目进展\n"
-            "| 所属项目/群 | 核心事项与产出 | 当前状态 |\n"
-            "| :--- | :--- | :---: |\n"
-            "（按项目/群合并提炼 4~7 行，状态用 `✅ 已完成` / `🔧 推进中` / `⏳ 待跟进`）\n\n"
-            "## 三、关键细节与已沉淀经验\n"
-            "- 用简洁要点列出 3~5 条值得留档的决策、规则变更或排查结论。\n\n"
-            "## 四、明日待跟进清单\n"
-            "- [ ] 列出 2~4 条明天需要继续盯进的具体事项（可直接勾选）。\n\n"
-            f"--- {date_str} 原始记录 ---\n{stats.raw_digest[:5500]}\n"
-        )
-        res = brain.run_master_chat(prompt, dry_run=False)
-        ai_section = (res.stdout or "").strip() if res.ok else stats.raw_digest[:2000]
-        doc_body_md = f"## 一、数据总览\n\n{kpi_table}\n\n{ai_section}\n"
+    # Compact card preview (ultra-short, 4 lines max)
+    card_lines = [f"✨ **{structured.get('headline', '')}**"]
+    if structured.get("todo"):
+        card_lines.append("**🔥 今日必盯：**")
+        for item in structured["todo"][:3]:
+            card_lines.append(f"- {item}")
+    card_summary_md = "\n".join(card_lines)
 
-        # Compact 3-bullet executive preview for the Feishu card
-        preview_lines = [
-            ln.strip()
-            for ln in ai_section.splitlines()
-            if ln.strip().startswith(">") or ln.strip().startswith("- [ ]") or ln.strip().startswith("- ")
-        ]
-        card_summary_md = "\n".join(preview_lines[:6]) or f"**{date_str}** 复盘文档已生成，点击下方按钮查看完整排版。"
-
-    # 1. Local permanent Markdown archive (indexed into FTS5)
+    # Local permanent Markdown archive (indexed into FTS5)
     daily_dir = cfg.master_dir / "daily"
     daily_dir.mkdir(parents=True, exist_ok=True)
     archive_path = daily_dir / f"{date_str}.md"
-    archive_path.write_text(f"# 工作复盘 · {date_str}\n\n{doc_body_md}", encoding="utf-8")
+    md_lines = [
+        f"# 工作复盘 · {date_str}",
+        "",
+        f"> {structured.get('headline', '')}",
+        "",
+        "## 昨日已完成",
+        *[f"- ✅ {x}" for x in (structured.get("done") or [])],
+        "",
+        "## 今日必盯",
+        *[f"- [ ] {x}" for x in (structured.get("todo") or [])],
+        "",
+        "## 项目速览",
+        *[f"- **{r.get('project')}** [{r.get('status')}]: {r.get('summary')}" for r in (structured.get("projects") or [])],
+    ]
+    archive_path.write_text("\n".join(md_lines).strip() + "\n", encoding="utf-8")
     brain.memory.reindex_fts()
 
-    # 2. Create real Feishu Cloud Document
     doc_url: Optional[str] = None
     if create_doc:
         doc_url = create_feishu_recap_doc(
-            title=f"工作复盘 · {date_str}",
-            markdown_body=doc_body_md,
+            title=f"☀️ 工作复盘看板 · {date_str}",
+            xml_body=xml_body,
             identity=cfg.feishu.identity,
             dry_run=dry_run,
         )
